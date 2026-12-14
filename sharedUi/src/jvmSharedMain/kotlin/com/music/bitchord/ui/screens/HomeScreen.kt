@@ -77,6 +77,7 @@ import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.RowMoreButton
+import com.music.bitchord.ui.components.SongRowLikedIcon
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.SHELF_CARD_WIDTH
 import com.music.bitchord.ui.components.VideoThumbnails
@@ -89,9 +90,6 @@ import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.components.trackColumnWidth
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
-
-/** How far the Listen now heading and feed sit above the shared top inset. */
-private val HOME_TITLE_LIFT = 28.dp
 
 private const val RECENTS_TITLE = "Recents"
 private const val RECENT_TRACKS_PER_COLUMN = 4
@@ -119,8 +117,6 @@ fun HomeScreen(
     pullState: PullToRefreshState,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues,
-    /** The page's heading, or null for none — the desktop's pages carry no heading. */
-    title: String?,
     signedIn: Boolean = true,
     onSignIn: (() -> Unit)? = null,
     /**
@@ -153,8 +149,6 @@ fun HomeScreen(
     onMoodsShowAll: () -> Unit = {},
     /** Whether the Top Picks and mood artwork may animate — see [LocalArtworkMotion]. */
     artworkMotion: Boolean = true,
-    /** The Replay year story's button beside the wordmark, or null for none. See [ReplayYearButton]. */
-    replayYear: ReplayYearBadge? = null,
 ) {
     // Top Picks' pictures and motion wait for the feed — see LocalArtworkImages.
     val feedReady = state !is UiState.Loading
@@ -175,20 +169,8 @@ fun HomeScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            // The heading sits higher than the other tabs' first row: pull the
-            // whole feed up by [HOME_TITLE_LIFT] with it.
-            contentPadding = if (title != null) {
-                PaddingValues(
-                    top = (contentPadding.calculateTopPadding() - HOME_TITLE_LIFT).coerceAtLeast(0.dp),
-                    bottom = contentPadding.calculateBottomPadding(),
-                )
-            } else {
-                contentPadding
-            },
+            contentPadding = contentPadding,
         ) {
-            if (title != null) {
-                item { HomeTitle(title, replayYear) }
-            }
             if (!signedIn && onSignIn != null) {
                 item {
                     // Read in this item, so a scroll starting or ending
@@ -309,15 +291,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
 
 /** The same four-rows-per-page treatment used by an artist's Top songs. */
 @Composable
-private fun RecentShelf(
+fun RecentShelf(
     shelf: HomeShelf,
     onItemClick: (ShelfItem) -> Unit,
     onItemLongPress: ((ShelfItem) -> Unit)?,
     currentSong: Song?,
     isPlaying: Boolean,
+    onShowAll: (() -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
-        RecentSectionHeader(title = localizeShelfTitle(shelf.title), subtitle = localizeShelfSubtitle(shelf.subtitle))
+        val title = localizeShelfTitle(shelf.title)
+        val subtitle = localizeShelfSubtitle(shelf.subtitle)
+        if (onShowAll == null) RecentSectionHeader(title, subtitle)
+        else SectionHeader(title, subtitle, onShowAll)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         BoxWithConstraints {
             val columnWidth = trackColumnWidth(maxWidth)
@@ -340,6 +327,7 @@ private fun RecentShelf(
                 }
             }
         }
+        footer?.invoke()
     }
 }
 
@@ -386,6 +374,7 @@ private fun RecentTrackRow(
         isCurrent = isCurrent,
         isPlaying = isPlaying,
         isVideo = item.isVideo,
+        videoId = item.videoId,
     )
 }
 
@@ -405,6 +394,7 @@ fun CompactTrackRow(
     isPlaying: Boolean = false,
     /** A music video: its thumbnail at 16:9 rather than squared off. */
     isVideo: Boolean = false,
+    videoId: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -444,63 +434,39 @@ fun CompactTrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        SongRowLikedIcon(videoId)
         if (onLongPress != null) {
             RowMoreButton(onClick = onLongPress)
         }
     }
 }
 
-/**
- * Listen now's large heading, with the wordmark stacked above it.
- *
- * Only the home tab carries it — the top bar no longer shows the logo, so this
- * is where the app's mark lives. Its height is taken from the heading's own
- * font size rather than a fixed dp, so the two keep their proportion under the
- * system font scale.
- */
 @Composable
-private fun HomeTitle(
-    title: String,
-    replayYear: ReplayYearBadge? = null,
-    modifier: Modifier = Modifier,
-) {
+fun HomeBrand(replayYear: ReplayYearBadge?, modifier: Modifier = Modifier) {
     val style = MaterialTheme.typography.displayLarge
     val logoHeight = with(LocalDensity.current) { (style.fontSize * LOGO_TO_FONT).toDp() }
-    Column(modifier = modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp)) {
-        // The wordmark, and the year story's button right after it when there
-        // is a year to tell. Sized off the wordmark so the two keep their
-        // proportion under the system font scale.
-        Row(
-            modifier = Modifier.padding(bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                painter = painterResource(Res.drawable.ic_logo),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier
-                    .height(logoHeight)
-                    .aspectRatio(LOGO_ASPECT),
-            )
-            if (replayYear != null) {
-                Spacer(Modifier.width(14.dp))
-                ReplayYearButton(replayYear, height = logoHeight * 0.68f)
-            }
+        .coerceAtMost(36.dp)
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            painter = painterResource(Res.drawable.ic_logo),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier
+                .height(logoHeight)
+                .aspectRatio(LOGO_ASPECT),
+        )
+        if (replayYear != null) {
+            Spacer(Modifier.width(14.dp))
+            ReplayYearButton(replayYear, height = logoHeight * 0.68f)
         }
-        // "Listen now" is hidden for now; the wordmark above stays.
-        // Text(
-        //     text = title,
-        //     style = style,
-        //     color = MaterialTheme.colorScheme.onBackground,
-        // )
     }
 }
 
-/** The wordmark's height against the heading's font size. */
+/** The wordmark's height relative to the display type size. */
 private const val LOGO_TO_FONT = 0.9f
 
 /** ic_logo's viewport, 730 x 484. */
-private const val LOGO_ASPECT = 730f / 484f
+private const val LOGO_ASPECT = 1f
 
 /**
  * Shared by the home feed, Explore and Library so headings line up across tabs.

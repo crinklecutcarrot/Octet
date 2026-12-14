@@ -577,7 +577,7 @@ object YtMusicRepository {
      * parallel and a feed that fails or is simply empty (a fresh account has
      * no saved albums) is dropped rather than failing the whole page.
      */
-    suspend fun library(): Result<LibraryPage> = call("library") {
+    suspend fun library(pageSongs: Boolean = false): Result<LibraryPage> = call("library") {
         coroutineScope {
             // Liked Music is read one page at a time. The first page is what
             // the Library tab needs to fill and is published straight away;
@@ -586,11 +586,18 @@ object YtMusicRepository {
             // liked without holding this page open behind the whole list —
             // see [syncLikedMusic] and MainViewModel's fetchLibrary.
             val liked = async { browseSongs(LIKED_MUSIC).getOrNull() }
-            val added = async { runCatching { songsPaged(LIBRARY_SONGS) }.getOrDefault(emptyList()) }
+            val added = async {
+                if (pageSongs) librarySongsPage().getOrNull()
+                else SongPage(
+                    songs = runCatching { songsPaged(LIBRARY_SONGS) }.getOrDefault(emptyList()),
+                    continuation = null,
+                )
+            }
             val shelves = LIBRARY_FEEDS
                 .map { (title, browseId) ->
                     async {
-                        HomeShelf(title, runCatching { libraryItemsPaged(browseId) }.getOrDefault(emptyList()))
+                        val params = LIBRARY_RECENTLY_ADDED.takeIf { browseId == LIBRARY_ARTISTS }
+                        HomeShelf(title, runCatching { itemsPaged(browseId, params) }.getOrDefault(emptyList()))
                     }
                 }
                 .awaitAll()
@@ -600,12 +607,17 @@ object YtMusicRepository {
             val likedSongs = likedPage?.songs.orEmpty()
             val likedIds = likedSongs.mapTo(HashSet()) { it.videoId }
             LikeState.seedLiked(likedIds)
+            val songsPage = added.await()
             LibraryPage(
                 likedSongs = likedSongs,
-                // Thumbs-up'd tracks are also in the library feed; only what
-                // the "Liked Music" list doesn't already cover is worth a
-                // second section.
-                librarySongs = added.await().filterNot { it.videoId in likedIds },
+                librarySongs = songsPage?.songs.orEmpty().let { songs ->
+                    if (pageSongs) songs else songs.filterNot { it.videoId in likedIds }
+                },
+                songsContinuation = songsPage?.continuation,
+                songsShuffle = songsPage?.shuffle,
+                totalLibrarySongs = songsPage?.let {
+                    it.header?.trackCount ?: it.songs.size.takeIf { _ -> it.continuation == null }
+                },
                 shelves = shelves,
                 likedContinuation = likedPage?.continuation,
             )
@@ -674,14 +686,15 @@ object YtMusicRepository {
      * Asking for `Mate` can land on either of two artists of that name, which
      * is the honest answer to an ambiguous question rather than a wrong one.
      */
-    suspend fun findArtistPageId(name: String): Result<String?> = call("artistByName:$name") {
+    suspend fun findArtistPageId(name: String, requireUnique: Boolean = false): Result<String?> = call("artistByName:$name") {
         if (normalizedArtistName(name).isEmpty()) return@call null
         val filter = SearchFilter.ARTISTS
-        InnertubeParser.parseSearchPage(Innertube.search(name, filter.params)).rows
+        val ids = InnertubeParser.parseSearchPage(Innertube.search(name, filter.params)).rows
             .filterIsInstance<SearchResult.Browse>()
             .map { it.item }
-            .firstOrNull { it.type == BrowseType.ARTIST && isExactArtistMatch(it.title, name) }
-            ?.browseId
+            .filter { it.type == BrowseType.ARTIST && isExactArtistMatch(it.title, name) }
+            .map { it.browseId }.distinct()
+        if (requireUnique) ids.singleOrNull() else ids.firstOrNull()
     }
 
     /**
@@ -731,6 +744,8 @@ object YtMusicRepository {
          * continuation, same as [header].
          */
         val description: String? = null,
+        val shuffle: WatchTarget? = null,
+        val releaseShelves: List<HomeShelf> = emptyList(),
     )
 
     /**
@@ -767,12 +782,25 @@ object YtMusicRepository {
      * [albumPlaylistOf]. Otherwise the album's own rows stand.
      */
     private suspend fun albumPageOf(albumResponse: JsonObject): SongPage {
-        val metadata = pageOf(albumResponse)
+        val page = pageOf(albumResponse)
+        val rows = InnertubeParser.albumRows(albumResponse)
+        val metadata = page.copy(
+            songs = rows.ifEmpty { page.songs },
+            releaseShelves = InnertubeParser.albumVersions(albumResponse),
+        )
+        if (metadata.songs.any(Song::isUnavailable)) return metadata
         val playlist = albumPlaylistOf(albumResponse, metadata.songs.size) ?: return metadata
-        return pageOf(playlist).copy(
+        val playlistPage = pageOf(playlist)
+        val albumsRowsById = metadata.songs.associateBy(Song::videoId)
+        return playlistPage.copy(
+            songs = playlistPage.songs.map { song ->
+                val count = albumsRowsById[song.videoId]?.playCountLabel
+                if (count == null || song.playCountLabel != null) song else song.copy(playCountLabel = count)
+            },
             library = metadata.library,
             header = metadata.header,
             description = metadata.description,
+            releaseShelves = metadata.releaseShelves,
         )
     }
 
@@ -956,10 +984,51 @@ object YtMusicRepository {
     const val LIKED_MUSIC = "VLLM"
 
     /** Songs explicitly added to the library — distinct from Liked Music. */
-    private const val LIBRARY_SONGS = "FEmusic_liked_videos"
+    const val LIBRARY_SONGS = "FEmusic_liked_videos"
+    const val LIBRARY_SONGS_SHUFFLE = "library:songs:shuffle"
+    private const val LIBRARY_RECENTLY_ADDED = "ggMGKgQIABAB"
+
+    /** Exact YouTube pairing for locating the current shuffle rendition in Library Songs. */
+    suspend fun libraryOrderCounterpart(song: Song): Song? {
+        val cache = if (song.isVideo) audioVersionCache else videoVersionCache
+        cache[song.videoId]?.takeUnless { it.videoId == song.videoId }?.let { return it }
+        return officialVersion(song, wantAudio = song.isVideo)?.also {
+            if (song.isVideo) audioVersionCache[song.videoId] = it
+            else videoVersionCache[song.videoId] = it
+        }
+    }
+
+    suspend fun librarySongsPage(): Result<SongPage> = call("library:songs") {
+        // YouTube Music's "Recently added" order, also used for the shelf preview.
+        val response = Innertube.browse(LIBRARY_SONGS, params = LIBRARY_RECENTLY_ADDED)
+        pageOf(response).copy(shuffle = InnertubeParser.librarySongsShuffle(response))
+    }
+
+    suspend fun shuffleLibrarySongs(
+        target: WatchTarget,
+        preferAudio: Boolean,
+    ): Result<SongPage> = call("library:songs:shuffle") {
+        val response = Innertube.nextPlaylist(target.playlistId, target.videoId, target.params)
+        val page = libraryShufflePage(response, preferAudio)
+        check(page.songs.isNotEmpty()) { "No tracks in the library shuffle queue" }
+        page
+    }
+
+    suspend fun moreLibraryShuffleSongs(
+        token: String,
+        preferAudio: Boolean,
+    ): Result<SongPage> = call("library:songs:shuffle:more") {
+        libraryShufflePage(Innertube.nextPlaylistContinuation(token), preferAudio)
+    }
+
+    private fun libraryShufflePage(response: JsonObject, preferAudio: Boolean) = SongPage(
+        songs = InnertubeParser.parseWatchQueue(response, preferAudio = preferAudio),
+        continuation = InnertubeParser.watchQueueContinuation(response),
+    )
 
     /** Saved and own playlists; also what the "add to playlist" picker lists. */
     private const val LIBRARY_PLAYLISTS = "FEmusic_liked_playlists"
+    private const val LIBRARY_ARTISTS = "FEmusic_library_corpus_track_artists"
 
     /**
      * What the playlists shelf is called in a [LibraryPage].
@@ -976,7 +1045,7 @@ object YtMusicRepository {
     private val LIBRARY_FEEDS = listOf(
         PLAYLISTS_SHELF to LIBRARY_PLAYLISTS,
         "Albums" to "FEmusic_liked_albums",
-        "Artists" to "FEmusic_library_corpus_track_artists",
+        "Artists" to LIBRARY_ARTISTS,
         "Subscriptions" to "FEmusic_library_corpus_artists",
         "Podcasts" to "FEmusic_library_non_music_audio_list",
     )

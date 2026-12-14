@@ -1,15 +1,16 @@
+import { useQuery } from '@tanstack/react-query';
+import { AlbumCredits } from '@/components/music/AlbumCredits';
 import { useParams } from 'react-router';
 import { DetailHeader } from '@/components/music/DetailHeader';
 import { playList, shuffleList } from '@/components/music/play';
 import { Shelves } from '@/components/music/ShelfView';
 import { LoadError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
-import { useAlbumMotion } from '@/data/apple/motionArt';
+import { fetchAlbumReleaseDate, useAlbumMotion } from '@/data/apple/motionArt';
 import { useAlbum, useYouTubeReady } from '@/data/music/queries';
 import { useArtworkColor } from '@/lib/artworkColor';
 import { usePageTint } from '@/lib/usePageTint';
 import { AlbumSkeleton } from '@/skeletons/PageSkeletons';
-import { detailFooter } from './pageStyles';
 
 /** An album (report §3): header, numbered tracks, footer, "more" shelves. */
 export default function AlbumPage() {
@@ -19,13 +20,25 @@ export default function AlbumPage() {
   usePageTint(useArtworkColor(album.data?.thumbnail));
   const motion = useAlbumMotion(album.data?.title, album.data?.artists.map((a) => a.name).join(', '));
 
+  const year = album.data?.subtitle.match(/\b(?:19|20)\d{2}\b/)?.[0] ?? '';
+  const artist = album.data?.artists[0]?.name ?? '';
+  const count = Number.parseInt(album.data?.meta.match(/[\d,]+(?=\s+(?:songs?|tracks?)\b)/i)?.[0]?.replaceAll(',', '') ?? '', 10)
+    || album.data?.tracks.length || 0;
+  const date = useQuery({
+    queryKey: ['music', 'album-release-date', id, year, count],
+    queryFn: () => fetchAlbumReleaseDate(album.data!.title, artist, year, count),
+    enabled: !!album.data && !!artist && !!year && count > 0,
+    retry: false,
+    staleTime: 24 * 60 * 60_000,
+  });
+
   if (missing) return <NeedsExtension />;
   if (album.isError) return <LoadError error={album.error} onRetry={() => void album.refetch()} />;
   if (!album.data) return <AlbumSkeleton />;
 
   const data = album.data;
-  const artists = data.artists.map((a) => a.name).join(', ');
   const tracks = data.tracks;
+  const playable = tracks.filter((track) => !track.unavailable);
   // Album tracks carry no artist or artwork of their own; the queue credits the album's.
   const context = {
     source: { title: data.title, type: 'album' as const, id: data.id },
@@ -35,12 +48,12 @@ export default function AlbumPage() {
   return (
     <>
       <DetailHeader
-        info={data}
+        info={date.data ? { ...data, subtitle: data.subtitle.replace(year, date.data) } : data}
         source={context.source}
-        canPlay={tracks.length > 0}
+        canPlay={playable.length > 0}
         motion={motion}
-        onPlay={() => playList(tracks, 0, context)}
-        onShuffle={() => shuffleList(tracks, context)}
+        onPlay={() => playList(playable, 0, context)}
+        onShuffle={() => shuffleList(playable, context)}
       />
       <TrackList
         tracks={tracks}
@@ -49,11 +62,7 @@ export default function AlbumPage() {
         fallbackArtists={data.artists}
         source={context.source}
       />
-      <footer className={detailFooter}>
-        <p>{data.subtitle}</p>
-        <p>{data.meta}</p>
-        {artists && <p>{artists}</p>}
-      </footer>
+      {tracks.length > 0 && <AlbumCredits album={data} />}
       {data.more.length > 0 && (
         // "More By" and friends sit on the alternate shelf background (report §3, section--alternate).
         <div className="bg-shelf pb-5">

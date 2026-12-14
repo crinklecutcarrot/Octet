@@ -359,6 +359,21 @@ class QueueCoordinatorTest {
     }
 
     @Test
+    fun `consumePlayedUserQueue keeps Play Next entries among consumed rows`() {
+        val songs = listOf(
+            testSong("one-shot", tier = QueueTier.USER_QUEUE),
+            testSong("play-next", tier = QueueTier.USER_QUEUE),
+            testSong("current", tier = QueueTier.CONTEXT),
+        )
+        val items = songs.map { it.toMediaItem() }.toMutableList()
+        val player = createFakePlayer(items, currentIndex = { 2 })
+
+        QueueCoordinator.consumePlayedUserQueue(player, tierAt(songs, items)) { it == 1 }
+
+        assertEquals(listOf("play-next", "current"), items.map { it.mediaId })
+    }
+
+    @Test
     fun `buildJumpQueue to autoplay track preserves all future user queue items and promotes target to context`() {
         val timeline = listOf(
             testSong("now", tier = QueueTier.CONTEXT),

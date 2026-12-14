@@ -113,6 +113,7 @@ object ListeningStats {
         directory = File(context.filesDir, DIRECTORY)
         // Other devices' months, added in by [summary]; see PeerListening.
         PeerListening.init(context)
+        DesktopListening.init(context)
         // Opening a month means reading and parsing it, and the first thing to
         // ask for one is the playback sampler — on the main thread, a few
         // seconds into the first track. Done here instead, it has happened long
@@ -342,7 +343,7 @@ object ListeningStats {
         // entries fold into one row (a local file, say), the id that survives
         // is one this phone can open.
         fun monthBuckets(month: YearMonth): List<StoredBucket> =
-            listOfNotNull(read(month.toString())) + PeerListening.buckets(month.toString())
+            listOfNotNull(read(month.toString())) + PeerListening.buckets(month.toString()) + DesktopListening.buckets(month.toString())
         when {
             period.needsDayFilter() -> {
                 // Week may span two months: read both, filter by day.
@@ -417,7 +418,7 @@ object ListeningStats {
 
     /** This device's copy of [month], then every other device's. See [summary]. */
     private fun bucketsOf(month: YearMonth): List<StoredBucket> =
-        listOfNotNull(read(month.toString())) + PeerListening.buckets(month.toString())
+        listOfNotNull(read(month.toString())) + PeerListening.buckets(month.toString()) + DesktopListening.buckets(month.toString())
 
     /** Every month with a file, oldest first. */
     fun months(): List<YearMonth> {
@@ -434,7 +435,7 @@ object ListeningStats {
      * oldest first: what the Replay reads, where [months] is what this device
      * owns and uploads.
      */
-    fun allMonths(): List<YearMonth> = (months() + PeerListening.months()).distinct().sorted()
+    fun allMonths(): List<YearMonth> = (months() + PeerListening.months() + DesktopListening.months()).distinct().sorted()
 
     /**
      * Another device's months have been downloaded or dropped: the summary

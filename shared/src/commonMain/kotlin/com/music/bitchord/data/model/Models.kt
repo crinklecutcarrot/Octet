@@ -78,6 +78,8 @@ data class Song(
      * and persistence.
      */
     val queueEntryId: String? = null,
+    /** Keep this Play Next entry in the active queue after it plays. */
+    val keepInQueue: Boolean = false,
     /**
      * The seed title of an explicitly started radio queue. Every item in that
      * queue carries the same value, so the player can keep naming the station
@@ -90,6 +92,8 @@ data class Song(
     val localUri: String? = null,
     /** A premium rendition marker recorded by BitChord for its Downloads list. */
     val downloadFormat: String? = null,
+    val playCountLabel: String? = null,
+    val isUnavailable: Boolean = false,
     /**
      * Real filesystem path backing [localUri], when MediaStore exposes one.
      * Lets playback swap a content:// row for a raw file:// path on formats
@@ -636,6 +640,9 @@ data class LibraryPage(
      * [com.music.bitchord.data.LikeState]; never stored as page state.
      */
     val likedContinuation: String? = null,
+    val songsContinuation: String? = null,
+    val songsShuffle: WatchTarget? = null,
+    val totalLibrarySongs: Int? = null,
 ) {
     val isEmpty: Boolean
         get() = likedSongs.isEmpty() && librarySongs.isEmpty() && shelves.isEmpty()
@@ -682,6 +689,10 @@ data class DetailPage(
      * fetched with a session; see [SubscriptionState].
      */
     val subscription: SubscriptionState? = null,
+    /** The complete listing's count, when its source has reported one. */
+    val totalTrackCount: Int? = null,
+    /** True while a source appends pages internally without a continuation on this model. */
+    val loadingTrackPages: Boolean = false,
 )
 
 /**

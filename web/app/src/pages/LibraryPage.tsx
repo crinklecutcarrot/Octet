@@ -1,5 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Navigate, useParams } from 'react-router';
+import { Shuffle } from 'lucide-react';
+import { detailButton } from '@/components/music/DetailHeader';
+import { libraryTrackPage } from '@/playback/queue/libraryQueue';
+import { playLibrarySongs, usePlayer } from '@/state/player';
+import { toast } from '@/state/toast';
 import { PageHeader } from '@/components/PageHeader';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
@@ -28,6 +33,7 @@ function useLoadMore(onVisible: (() => void) | null) {
 /** A library section (prompt §5.3): Recently Played, Artists, Albums, Songs, Made for You, All Playlists. */
 export default function LibraryPage() {
   const section = useParams().section ?? '';
+  const [starting, setStarting] = useState(false);
   const { missing } = useYouTubeReady();
   const auth = useYtAuth();
   const signedIn = useSignedIn();
@@ -57,9 +63,26 @@ export default function LibraryPage() {
 
   const grid = library.data.pages.flatMap((page) => page.data.grid);
   const tracks = library.data.pages.flatMap((page) => page.data.tracks);
+  const isSongs = section === 'songs';
+  function startSongs(shuffle: boolean, index?: number) {
+    const pages = library.data?.pages;
+    if (!pages || !tracks.length || starting) return;
+    const next = pages.at(-1)?.next;
+    setStarting(true);
+    void playLibrarySongs({
+      data: tracks, next: next ? async () => libraryTrackPage(await next()) : null,
+    }, pages[0]?.data.shuffleTarget, index == null ? undefined : tracks[index], shuffle)
+      .catch(() => toast(shuffle ? 'Couldn’t shuffle your library' : 'Couldn’t play your library'))
+      .finally(() => setStarting(false));
+  }
   return (
     <>
-      <PageHeader title={title} />
+      <PageHeader title={title} action={isSongs && (
+        <button className={detailButton.pill} onClick={() => startSongs(true)} disabled={starting || !tracks.length}>
+          <Shuffle size={17} aria-hidden="true" />
+          Shuffle All
+        </button>
+      )} />
       {!grid.length && !tracks.length && <EmptyState title="Nothing here yet" />}
       {grid.length > 0 && (
         <ul className={seeAllGrid} data-wide={grid.every((i) => i.wide) || undefined}>
@@ -82,6 +105,7 @@ export default function LibraryPage() {
             tracks={tracks}
             variant="playlist"
             source={{ title, type: 'library', id: section }}
+            onPlayRow={isSongs ? (index) => startSongs(usePlayer.getState().shuffle, index) : undefined}
             onNearEnd={
               library.hasNextPage && !library.isFetchingNextPage && !library.isFetchNextPageError
                 ? () => void library.fetchNextPage()

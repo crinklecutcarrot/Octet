@@ -71,7 +71,7 @@ export interface Track {
    * A row from another catalogue (a Spotify playlist) that has no YouTube
    * Music version yet: still being looked for, or not found. Shown, never played.
    */
-  unavailable?: 'matching' | 'missing';
+  unavailable?: 'matching' | 'missing' | 'unreleased';
   /**
    * Where this row sits in a playlist the account can edit: YouTube offers
    * "Remove from playlist" in the row's own menu only then, naming the entry.
@@ -109,6 +109,7 @@ export interface AlbumPage extends HeaderInfo {
 
 export interface PlaylistPage extends HeaderInfo {
   id: string;
+  owned: boolean;
   tracks: Track[];
 }
 
@@ -158,6 +159,12 @@ export interface Suggestions {
   items: MusicItem[];
 }
 
+export interface LibraryShuffleTarget {
+  playlistId: string;
+  videoId?: string;
+  params?: string;
+}
+
 /** A generic browse page (See All, a mood or genre). */
 export interface BrowsePage {
   title: string;
@@ -165,4 +172,5 @@ export interface BrowsePage {
   /** A flat grid, when the page is one. */
   grid: MusicItem[];
   tracks: Track[];
+  shuffleTarget?: LibraryShuffleTarget;
 }

@@ -3,6 +3,7 @@ package com.music.bitchord.data
 import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.normalizedArtistName
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -14,6 +15,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import org.jsoup.Jsoup
 import java.time.LocalDate
@@ -62,26 +65,11 @@ object SongInfoRepository {
     }
 
     suspend fun load(song: Song): SongInfo = withContext(Dispatchers.IO) {
-        if (song.localUri != null || !Regex("[A-Za-z0-9_-]{11}").matches(song.videoId)) {
+        if (!isCatalogSong(song)) {
             return@withContext SongInfo(album = song.albumName)
         }
-        val statistics = async {
-            attempt {
-                val response = client.get("https://www.youtube.com/watch") {
-                    header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-                    // Without a consent answer an EU request is redirected to
-                    // consent.youtube.com, whose page has no player response.
-                    // SOCS=CAI is "reject all": it answers the question and
-                    // opts into nothing.
-                    header("Cookie", "SOCS=CAI")
-                    parameter("v", song.videoId)
-                    parameter("hl", Innertube.currentLanguage)
-                }
-                check(response.status.value == 200)
-                SongInfoParser.parse(response.bodyAsText(), song.videoId)
-            }
-        }
-        val credits = async { attempt { fetchCredits(song.videoId) }.getOrDefault(emptyList()) }
+        val statistics = async { statistics(song) }
+        val credits = async { trackCredits(song, useDescription = false) }
         var album = song.albumName
         var year: String? = null
         val release = attempt {
@@ -96,18 +84,88 @@ object SongInfoRepository {
                     ?.firstOrNull { it.matches(Regex("(?:19|20)[0-9]{2}")) }
             }
         }
-        val stat = statistics.await().getOrNull()
+        val stat = statistics.await()
         val ytmCredits = credits.await()
         (stat ?: SongInfo(failed = true)).copy(
             album = album,
             releaseYear = year,
-            credits = ytmCredits.ifEmpty { stat?.credits.orEmpty() },
+            credits = ytmCredits.ifEmpty { stat?.credits?.takeIf { performersMatch(song, it) }.orEmpty() },
         ).let { it.copy(failed = it.failed || release.isFailure) }
+    }
+
+    private val videoIdPattern = Regex("[A-Za-z0-9_-]{11}")
+    private val statisticsCache = MetadataCache<SongInfo>()
+    private val creditsCache = MetadataCache<List<SongCredit>>()
+    private val performerCache = MetadataCache<String>()
+
+    suspend fun performerPageId(name: String): String? =
+        performerCache.load(normalizedArtistName(name)) {
+            YtMusicRepository.findArtistPageId(name, requireUnique = true).getOrNull().orEmpty()
+        }?.takeIf(String::isNotEmpty)
+
+    private fun isCatalogSong(song: Song): Boolean =
+        song.localUri == null && videoIdPattern.matches(song.videoId)
+
+    suspend fun statistics(song: Song): SongInfo? {
+        if (!isCatalogSong(song)) return null
+        return statisticsCache.load(song.videoId) {
+            withContext(Dispatchers.IO) {
+                attempt {
+                    val response = client.get("https://www.youtube.com/watch") {
+                        header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                        // Without a consent answer an EU request is redirected to
+                        // consent.youtube.com, whose page has no player response.
+                        // SOCS=CAI is "reject all": it answers the question and
+                        // opts into nothing.
+                        header("Cookie", "SOCS=CAI")
+                        parameter("v", song.videoId)
+                        parameter("hl", Innertube.currentLanguage)
+                    }
+                    check(response.status.value == 200)
+                    SongInfoParser.parse(response.bodyAsText(), song.videoId)
+                }.getOrNull()
+            }
+        }
+    }
+
+    suspend fun trackCredits(song: Song, useDescription: Boolean = true): List<SongCredit> {
+        if (!isCatalogSong(song)) return emptyList()
+        val credits = creditsCache.load("${Innertube.currentLanguage}:${song.videoId}") {
+            withContext(Dispatchers.IO) { attempt { fetchCredits(song.videoId) }.getOrNull() }
+        }.orEmpty()
+        val matched = credits.takeIf { performersMatch(song, it) }.orEmpty()
+        return if (useDescription && matched.isEmpty()) {
+            statistics(song)?.credits?.takeIf { performersMatch(song, it) }.orEmpty()
+        } else matched
+    }
+
+    internal fun performersMatch(song: Song, credits: List<SongCredit>): Boolean {
+        val performers = credits.filter {
+            it.role.equals("Artist", ignoreCase = true) || it.role.equals("Performed by", ignoreCase = true)
+        }.flatMap(SongCredit::names)
+        if (performers.isEmpty()) return true
+
+        val artists = (song.artists.map { it.name } + song.artist).map(::normalizedArtistName)
+        return performers.any { normalizedArtistName(it) in artists }
+    }
+
+    private class MetadataCache<T : Any> {
+        private val locks = List(4) { Mutex() }
+        private val entries = object : LinkedHashMap<String, T>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > 128
+        }
+
+        suspend fun load(key: String, fetch: suspend () -> T?): T? =
+            locks[(key.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
+                synchronized(entries) { entries[key] } ?: fetch()?.also {
+                    synchronized(entries) { entries[key] = it }
+                }
+            }
     }
 
     private suspend fun fetchCredits(videoId: String): List<SongCredit> {
         // Direct credits browse: reliable for catalog tracks on YouTube Music.
-        val direct = runCatching { parseCreditsPage(Innertube.browse("MPTC$videoId")) }.getOrDefault(emptyList())
+        val direct = attempt { parseCreditsPage(Innertube.browse("MPTC$videoId")) }.getOrDefault(emptyList())
         if (direct.isNotEmpty()) return direct
         val next = Innertube.next(videoId)
         val endpoint = findCreditsEndpoint(next, videoId) ?: return emptyList()

@@ -287,21 +287,36 @@ function headerInfo(header: YTNodes.MusicResponsiveHeader | null | undefined): H
   };
 }
 
-export function mapAlbum(id: string, album: Pick<YTMusic.Album, 'header' | 'contents' | 'sections' | 'url'>): AlbumPage {
+export function mapAlbum(id: string, album: Pick<YTMusic.Album, 'header' | 'contents' | 'sections' | 'url'>, unavailable = new Map<number, string>()): AlbumPage {
   const listId = album.url ? new URL(album.url).searchParams.get('list') : null;
   return {
     id,
     ...headerInfo(album.header as YTNodes.MusicResponsiveHeader | undefined),
-    tracks: album.contents.map(mapTrack).filter((t): t is Track => !!t),
+    tracks: album.contents.flatMap<Track>((item) => {
+      const position = Number.parseInt(text(item.index), 10);
+      const disabledId = unavailable.get(position);
+      if (disabledId && item.title) {
+        return [{
+          videoId: disabledId, title: item.title, index: position, artists: artistsOf(item.artists ?? item.authors),
+          album: null, durationSec: item.duration?.seconds ?? null, explicit: explicitOf(item.badges),
+          thumbnail: thumbnailOf(item), plays: null, unavailable: 'unreleased' as const,
+        }];
+      }
+      return mapTrack(item) ?? [];
+    }),
     playlistId: listId,
     more: mapShelves(album.sections),
   };
 }
 
-export function mapPlaylist(id: string, playlist: { header?: unknown; items: readonly unknown[] }): PlaylistPage {
-  const header = playlist.header as YTNodes.MusicResponsiveHeader | undefined;
+export function mapPlaylist(id: string, playlist: { header?: unknown; items: readonly unknown[] }, editableHeader?: YTNodes.MusicEditablePlaylistDetailHeader): PlaylistPage {
+  const wrapper = editableHeader ?? ((playlist.header as AnyNode | undefined)?.type === 'MusicEditablePlaylistDetailHeader'
+    ? playlist.header as YTNodes.MusicEditablePlaylistDetailHeader
+    : undefined);
+  const header = (wrapper?.header ?? playlist.header) as YTNodes.MusicResponsiveHeader | undefined;
   return {
     id,
+    owned: !!wrapper,
     ...headerInfo(header?.type === 'MusicResponsiveHeader' ? header : undefined),
     tracks: playlist.items.map(mapTrack).filter((t): t is Track => !!t),
   };

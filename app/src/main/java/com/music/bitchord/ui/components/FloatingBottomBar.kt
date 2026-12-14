@@ -89,6 +89,7 @@ internal val NAV_BAR_GUTTER = 19.dp
  * this puts its foot 21dp off the screen's edge, where Apple's is.
  */
 internal val NAV_BAR_LIFT = 6.dp
+internal val MINI_PLAYER_BAR_GAP = 8.dp
 
 /**
  * How far the floating bars stand off the bottom edge: the system navigation

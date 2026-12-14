@@ -410,6 +410,31 @@ object InnertubeParser {
      * `watchEndpoint` carrying a seed track and params; the params arrive
      * percent-encoded and are decoded here, since `next` wants them as base64.
      */
+    fun librarySongsShuffle(root: JsonElement): WatchTarget? {
+        val endpoint = collectRenderers(root, "musicResponsiveListItemRenderer")
+            .firstNotNullOfOrNull { row ->
+                val icon = row.o("thumbnail").o("musicIconBadgeRenderer").o("icon").s("iconType")
+                if (icon != "MUSIC_SHUFFLE") null
+                else row.o("navigationEndpoint").o("watchPlaylistEndpoint")
+            } ?: return null
+        val playlistId = endpoint.s("playlistId") ?: return null
+        return WatchTarget(
+            playlistId = playlistId,
+            videoId = endpoint.s("videoId"),
+            params = endpoint.s("params")?.let { java.net.URLDecoder.decode(it, "UTF-8") },
+        )
+    }
+
+    fun watchQueueContinuation(root: JsonElement): String? {
+        val panel = collectRenderers(root, "playlistPanelRenderer").firstOrNull()
+            ?: collectRenderers(root, "playlistPanelContinuation").firstOrNull()
+            ?: return null
+        return continuationToken(panel)
+            ?: panel.a("continuations")?.firstNotNullOfOrNull {
+                it.o("nextRadioContinuationData").s("continuation")
+            }
+    }
+
     private fun headerWatchTarget(header: JsonElement?, button: String): WatchTarget? {
         val endpoint = header.o("musicImmersiveHeaderRenderer").o(button)
             .o("buttonRenderer").o("navigationEndpoint").o("watchEndpoint")
@@ -528,6 +553,18 @@ object InnertubeParser {
      * [parseMultiRowListItem] — and are credited to [show], since they don't
      * name it themselves; see [podcastShow].
      */
+    fun albumRows(root: JsonObject): List<Song> {
+        val shelf = collectRenderers(root, "musicShelfRenderer").firstOrNull() ?: return emptyList()
+        val credit = pageCredit(root)
+        return shelf.a("contents").orEmpty().mapIndexedNotNull { index, row ->
+            parseResponsiveListItem(row.o("musicResponsiveListItemRenderer"), credit, "unavailable:album:$index")
+        }
+    }
+
+    fun albumVersions(root: JsonObject): List<HomeShelf> =
+        collectRenderers(root, "musicCarouselShelfRenderer").mapNotNull(::carouselShelf)
+            .filter { it.title.equals("Other versions", ignoreCase = true) }
+
     fun collectSongsDeep(root: JsonElement, show: String? = null): List<Song> {
         val out = LinkedHashMap<String, Song>()
         // A release's own rows are credited by its header, not one by one.
@@ -697,13 +734,17 @@ object InnertubeParser {
     private fun parseResponsiveListItem(
         renderer: JsonObject?,
         fallback: Credits = Credits(),
+        unavailableKey: String? = null,
     ): Song? {
         if (renderer == null) return null
+        val unavailable = unavailableKey != null &&
+            renderer.s("musicItemRendererDisplayPolicy") == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
         val videoId = renderer.o("playlistItemData").s("videoId")
             ?: renderer.o("overlay")
                 .o("musicItemThumbnailOverlayRenderer").o("content")
                 .o("musicPlayButtonRenderer").o("playNavigationEndpoint")
                 .o("watchEndpoint").s("videoId")
+            ?: unavailableKey?.takeIf { unavailable }
             ?: return null
 
         if (renderer.isPrivateUpload()) UploadedTracks.mark(videoId)
@@ -789,6 +830,11 @@ object InnertubeParser {
             isExplicit = renderer.hasExplicitBadge(),
             // Extract the "Remove from history" feedback token from the row's menu, if present.
             feedbackToken = extractFeedbackToken(renderer),
+            isUnavailable = unavailable,
+            playCountLabel = columns.asSequence().drop(1)
+                .flatMap { it.o("musicResponsiveListItemFlexColumnRenderer").o("text").runs().split(" • ", " · ").asSequence() }
+                .map(String::trim)
+                .firstOrNull(PLAY_TALLY::matches),
         )
     }
 
@@ -1132,6 +1178,7 @@ object InnertubeParser {
         /** The line under it — "Album • Artist • 2024", or a playlist's blurb. */
         val subtitle: String,
         val thumbnailUrl: String?,
+        val trackCount: Int? = null,
     )
 
     /**
@@ -1162,6 +1209,8 @@ object InnertubeParser {
         return BrowseHeader(
             title = title,
             subtitle = subtitle,
+            trackCount = playlistTrackCount(header.o("secondSubtitle").runs())
+                ?: playlistTrackCount(subtitle),
             // Header shapes drift — a cropped square here, a plain thumbnail
             // there — so the first image under the header is the cover.
             thumbnailUrl = collectRenderers(header, "musicThumbnailRenderer").firstOrNull()
@@ -1378,7 +1427,11 @@ object InnertubeParser {
             albumName = credits.albumName,
             // A catalogue track is credited "Artist • Album • Year"; the
             // matching music video is "Artist • 417M views • 2.4M likes".
-            isVideo = byline.any { it.contains("views", ignoreCase = true) },
+            isVideo = when (renderer.musicVideoType()) {
+                "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC" -> true
+                MUSIC_VIDEO_TYPE_ATV -> false
+                else -> byline.any { it.contains("views", ignoreCase = true) }
+            },
             isExplicit = renderer.hasExplicitBadge(),
         )
     }
@@ -1749,6 +1802,17 @@ object InnertubeParser {
     private val DURATION = Regex("""\d+:\d{2}""")
     /** One unit of an episode's runtime — "2 hr", "43 min", "10 sec". */
     private val RUNTIME_PART = Regex("""(\d+)\s*(hours?|hr|min|sec)""", RegexOption.IGNORE_CASE)
+    fun playlistTrackCount(text: String): Int? =
+        text.split('•', '·').firstNotNullOfOrNull { segment ->
+            val count = TRACK_COUNT.matchEntire(segment.trim())?.groupValues?.get(1)
+            count?.filter(Char::isDigit)?.toIntOrNull()
+        }
+
+    private val TRACK_COUNT = Regex(
+        """([0-9][0-9,.\s\u00A0\u202F]*)\s+(?:songs?|tracks?)""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val YEAR = Regex("""\d{4}""")
     /**
      * A counted quantity rather than a name — "12.4M plays", "13 songs",
@@ -1756,6 +1820,7 @@ object InnertubeParser {
      * and "50 Cent" alone, so a number only disqualifies a segment when it is
      * counting one of the words YouTube counts with.
      */
+    private val PLAY_TALLY = Regex("""[\d.,]+\s*[KMB]?\s+plays?""", RegexOption.IGNORE_CASE)
     private val TALLY = Regex(
         """[\d.,]+\s*[KMB]?\s+(plays|views|likes|songs|tracks|subscribers|""" +
             """hours?|minutes?|seconds?)\b.*""",

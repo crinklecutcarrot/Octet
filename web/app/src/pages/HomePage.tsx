@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { YourStats } from '@/components/music/YourStats';
 import { PageHeader } from '@/components/PageHeader';
 import { Shelves, TrackShelf } from '@/components/music/ShelfView';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
@@ -49,6 +50,7 @@ export default function HomePage() {
     return (
       <>
         <PageHeader title="Home" />
+        <YourStats />
         <NeedsExtension />
       </>
     );
@@ -58,11 +60,12 @@ export default function HomePage() {
     return (
       <>
         <PageHeader title="Home" />
+        <YourStats />
         <LoadError error={home.error} onRetry={() => void home.refetch()} />
       </>
     );
   }
-  if (!home.data) return <HomeSkeleton />;
+  if (!home.data) return <HomeSkeleton headerContent={<YourStats />} />;
 
   // YouTube's feed can carry its own, older Recently Played; the history wins, as on the phone.
   const shelves = home.data.pages
@@ -71,6 +74,7 @@ export default function HomePage() {
   return (
     <>
       <PageHeader title="Home" />
+      <YourStats />
       {recent.length > 0 && <TrackShelf title={RECENT_TITLE} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />}
       <Shelves shelves={shelves} />
       <div ref={sentinel} />

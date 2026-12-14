@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { BackButton } from '@/components/BackButton';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { PlayIcon } from '@/components/icons/Transport';
-import { useSetListSaved, useSignedIn } from '@/data/music/queries';
+import { useListSavePending, useSetListSaved, useSignedIn } from '@/data/music/queries';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
@@ -11,6 +11,8 @@ import type { AppleMotion } from '@/data/apple/motionArt';
 import type { HeaderInfo } from '@/data/music/types';
 import { HIGHEST_SQUARE_SIZE } from '@/lib/artwork';
 import { Artwork } from './Artwork';
+import { CollectionMenu } from './CollectionMenu';
+import { toast } from '@/state/toast';
 import { ExplicitBadge } from './ExplicitBadge';
 import { MotionArtwork } from './MotionArtwork';
 import { isQueueSourceCurrent } from './nowPlayingMatch';
@@ -46,6 +48,13 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, motion, 
   const signedIn = useSignedIn();
   const setSaved = useSetListSaved();
   const library = signedIn ? info.library : null;
+  const savePending = useListSavePending(library?.playlistId);
+  const collection = source?.id && (source.type === 'album' || source.type === 'playlist')
+    ? {
+      id: source.id, title: info.title, kind: source.type, artwork: info.thumbnail,
+      artists: info.artists.map((artist) => artist.name).join(', '),
+    }
+    : null;
   // The full-screen player covers the page: its motion artwork holds still under it.
   const covered = useUi((s) => s.fullScreen);
   const isCurrent = usePlayer((s) => {
@@ -60,7 +69,7 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, motion, 
         <BackButton />
       </div>
       {/* Artwork beside the headings, description and actions; stacked and centred below 768px. */}
-      <div className="mx-(--body-gutter) mb-10 grid grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr_auto] gap-x-[34px] pt-5 [grid-template-areas:'artwork_headings'_'artwork_description'_'artwork_actions'] max-md:grid-cols-[1fr] max-md:grid-rows-[auto] max-md:justify-items-center max-md:pt-3 max-md:text-center max-md:[grid-template-areas:'artwork'_'headings'_'actions'_'description']">
+      <div data-context-menu={collection ? true : undefined} className="mx-(--body-gutter) mb-10 grid grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr_auto] gap-x-[34px] pt-5 [grid-template-areas:'artwork_headings'_'artwork_description'_'artwork_actions'] max-md:grid-cols-[1fr] max-md:grid-rows-[auto] max-md:justify-items-center max-md:pt-3 max-md:text-center max-md:[grid-template-areas:'artwork'_'headings'_'actions'_'description']">
         <div className="relative w-[270px] self-start rounded-artwork-lg shadow-[0_10px_20px_0_var(--radiosityShadowColor)] [grid-area:artwork] max-lg:w-[220px] max-md:w-[min(270px,70vw)]">
           {info.thumbnail && (
             // A blurred copy behind the artwork: Apple's radiosity glow.
@@ -134,12 +143,15 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, motion, 
               aria-label={library.saved ? 'Remove from Library' : 'Add to Library'}
               aria-pressed={library.saved}
               title={library.saved ? 'In your library' : 'Add to Library'}
-              disabled={setSaved.isPending}
-              onClick={() => setSaved.mutate({ playlistId: library.playlistId, saved: !library.saved })}
+              disabled={savePending}
+              onClick={() => setSaved.mutate({ playlistId: library.playlistId, saved: !library.saved }, {
+                onError: () => toast('Couldn’t update your library'),
+              })}
             >
               {library.saved ? <Check size={18} strokeWidth={2.4} /> : <Plus size={18} strokeWidth={2.4} />}
             </button>
           )}
+          {collection && <CollectionMenu collection={collection} className={detailButton.circle} />}
           {extra}
         </div>
       </div>

@@ -35,6 +35,7 @@
     <string name="increase_lyrics_offset">Increase lyrics offset</string>
     <string name="instrumental">Instrumental</string>
     <string name="like">J\'aime</string>
+    <string name="song_is_liked">Aimé</string>
     <string name="listen_together">Écouter ensemble</string>
     <string name="listen_together_away">Absent — sa place est gardée</string>
     <string name="listen_together_host">Hôte</string>

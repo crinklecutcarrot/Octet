@@ -1,9 +1,11 @@
+import { MusicMenuHeader } from './MusicMenuHeader';
+import { PlaylistSubmenu } from './PlaylistSubmenu';
+import { ContextMenuTrigger } from '@/components/ContextMenuTrigger';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Minus, MoreHorizontal, Plus } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { ChevronLeft, ChevronRight, Minus, Plus } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
-  AddToPlaylistIcon,
   AlbumIcon,
   ArtistIcon,
   AutomixIcon,
@@ -26,7 +28,6 @@ import {
   VideoIcon,
 } from '@/components/icons/MenuIcons';
 import {
-  Menu,
   MenuHeader,
   MenuItem,
   MenuQuickAction,
@@ -35,9 +36,7 @@ import {
   type MenuPlacement,
 } from '@/components/Menu';
 import {
-  useAddToPlaylist,
   useLikeStatus,
-  usePlaylistOptions,
   useRemoveFromHistory,
   useRemoveFromPlaylist,
   useSetDisliked,
@@ -80,52 +79,6 @@ const isAddonKey = (videoId: string) => videoId.startsWith('src:');
 
 /** The link YouTube Music's own Share gives. */
 const shareUrl = (videoId: string) => `https://music.youtube.com/watch?v=${videoId}`;
-
-function PlaylistChoices({ videoId, onDone, onBack }: { videoId: string; onDone: () => void; onBack: () => void }) {
-  const options = usePlaylistOptions(videoId, true);
-  const add = useAddToPlaylist();
-  return (
-    <>
-      <MenuItem icon={<ChevronLeft size={14} />} onSelect={onBack}>
-        Back
-      </MenuItem>
-      <MenuSeparator />
-      <MenuHeader>Add to Playlist</MenuHeader>
-      {options.isPending && (
-        <MenuItem disabled onSelect={() => {}}>
-          Loading…
-        </MenuItem>
-      )}
-      {options.isError && (
-        <MenuItem disabled onSelect={() => {}}>
-          Couldn’t load your playlists
-        </MenuItem>
-      )}
-      {options.data?.length === 0 && (
-        <MenuItem disabled onSelect={() => {}}>
-          No playlists yet
-        </MenuItem>
-      )}
-      {options.data?.map((option) => (
-        <MenuItem
-          key={option.playlistId}
-          onSelect={() => {
-            add.mutate(
-              { playlistId: option.playlistId, videoId },
-              {
-                onSuccess: () => toast(`Added to ${option.title}`),
-                onError: () => toast(`Couldn’t add to ${option.title}`),
-              },
-            );
-            onDone();
-          }}
-        >
-          {option.title}
-        </MenuItem>
-      ))}
-    </>
-  );
-}
 
 /** "12:04 left", ticking while the submenu is open. */
 function useSleepRemaining(): number | null {
@@ -392,7 +345,7 @@ function TrackMenuItems({
   source?: QueueSource | null;
   onClose: () => void;
 }) {
-  const [view, setView] = useState<'main' | 'playlists' | 'sleep-timer'>('main');
+  const [view, setView] = useState<'main' | 'sleep-timer'>('main');
   const signedIn = useSignedIn();
   const automix = usePlayer((s) => s.automix);
   const sleepEndsAt = useSleepTimer((s) => s.endsAt);
@@ -402,9 +355,6 @@ function TrackMenuItems({
   const removeFromPlaylist = useRemoveFromPlaylist();
   const removeFromHistory = useRemoveFromHistory();
 
-  if (view === 'playlists') {
-    return <PlaylistChoices videoId={track.videoId} onDone={onClose} onBack={() => setView('main')} />;
-  }
   if (view === 'sleep-timer') {
     return <SleepTimerChoices onBack={() => setView('main')} onDone={onClose} />;
   }
@@ -444,13 +394,7 @@ function TrackMenuItems({
         <>
           <MenuSeparator />
           {signedIn && !isAddonTrack && (
-            <MenuItem
-              icon={<AddToPlaylistIcon size={17} />}
-              trailing={<ChevronRight size={14} />}
-              onSelect={() => setView('playlists')}
-            >
-              Add to playlist
-            </MenuItem>
+            <PlaylistSubmenu videoId={track.videoId} onDone={onClose} />
           )}
           {removal && (
             <MenuItem
@@ -573,6 +517,8 @@ export function TrackMenu({
   variant = 'outside',
   source,
   onOpenChange,
+  fallbackArtwork,
+  fallbackArtists,
 }: {
   track: Track;
   className?: string;
@@ -584,40 +530,18 @@ export function TrackMenu({
   source?: QueueSource | null;
   /** Told when the menu opens and closes; most mounts don't need to know. */
   onOpenChange?: (open: boolean) => void;
+  fallbackArtwork?: string | null;
+  fallbackArtists?: Track['artists'];
 }) {
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const close = useCallback(() => setAnchor(null), []);
-  useEffect(() => {
-    onOpenChange?.(anchor !== null);
-  }, [anchor, onOpenChange]);
-
   return (
-    <>
-      <button
-        className={className}
-        aria-label={`More options for ${track.title}`}
-        aria-haspopup="menu"
-        aria-expanded={anchor !== null}
-        data-open={anchor !== null || undefined}
-        onClick={(event) => {
-          event.stopPropagation();
-          setAnchor(anchor ? null : event.currentTarget);
-        }}
-        onDoubleClick={(event) => event.stopPropagation()}
-      >
-        <MoreHorizontal size={18} strokeWidth={2} />
-      </button>
-      {anchor && (
-        <Menu
-          anchor={anchor}
-          placement={placement}
-          onClose={close}
-          label={track.title}
-          panelClassName="w-[252px]"
-        >
+    <ContextMenuTrigger title={track.title} className={className} placement={placement} onOpenChange={onOpenChange}>
+      {(close) => (
+        <>
+          <MusicMenuHeader title={track.title} kind="Song" artwork={track.thumbnail ?? fallbackArtwork}
+            artists={(track.artists.length ? track.artists : fallbackArtists)?.map((artist) => artist.name).join(', ')} />
           <TrackMenuItems track={track} variant={variant} source={source} onClose={close} />
-        </Menu>
+        </>
       )}
-    </>
+    </ContextMenuTrigger>
   );
 }

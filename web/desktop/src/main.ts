@@ -1,6 +1,7 @@
 // First: the `browser` global the extension's lib code expects.
 import { chromeUserAgent, EXTENSION_ORIGIN, extensionStorage, setTabsHost } from './browserShim';
 
+import { registerListeningStats } from './listeningStats';
 import { app, BrowserWindow, ipcMain, net, protocol, session } from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
@@ -228,7 +229,7 @@ function createMainWindow(): void {
     height: 820,
     minWidth: 760,
     minHeight: 560,
-    title: 'BitChord',
+    title: 'Octet',
     show: false,
     backgroundColor: '#000000',
     autoHideMenuBar: true,
@@ -323,6 +324,7 @@ app.whenReady().then(async () => {
   installHeaderRules();
   serveBridge();
   await serveDesktopSettings();
+  registerListeningStats(fromPage);
 
   // The app's own folder in the user's Music directory, and its JSON config.
   ipcMain.handle('bitchord-app:get-root', (event) => (fromPage(event) ? ensureAppFolders() : null));

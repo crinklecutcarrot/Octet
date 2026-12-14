@@ -35,4 +35,6 @@
     <!-- Other devices' listening and what this one last uploaded: Drive sync's, and re-fetched from Drive. -->
     <exclude domain="file" path="listening-peers/" />
     <exclude domain="file" path="listening-synced/" />
+    <exclude domain="file" path="listening-desktop/" />
+    <exclude domain="sharedpref" path="desktop-listening-sync.xml" />
 </full-backup-content>

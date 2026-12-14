@@ -6,14 +6,18 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,10 +30,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
@@ -65,6 +71,8 @@ fun PillSegmentedControl(
     enabled: Boolean = true,
     /** Segments shown but not offered: their labels dimmed, taps ignored. */
     disabled: Set<Int> = emptySet(),
+    /** Icons replace the visible labels. The option text stays available to accessibility. */
+    icons: List<ImageVector>? = null,
 ) {
     if (options.isEmpty()) return
     val haptics = LocalHapticFeedback.current
@@ -81,6 +89,7 @@ fun PillSegmentedControl(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .selectableGroup()
             .clip(TrackShape)
             .background(trackColor),
     ) {
@@ -88,9 +97,11 @@ fun PillSegmentedControl(
         val labelPadding = with(density) { LABEL_PADDING.toPx() }
         val viewport = constraints.maxWidth.toFloat()
         val room = viewport - inset * 2f
-        val natural = remember(options, style, measurer, density) {
-            options.map { label ->
-                measurer.measure(label, style, maxLines = 1, softWrap = false).size.width + labelPadding * 2f
+        val natural = remember(options, icons, style, measurer, density) {
+            val iconSegmentWidth = with(density) { ICON_SEGMENT_WIDTH.toPx() }
+            options.mapIndexed { index, label ->
+                if (icons?.getOrNull(index) != null) iconSegmentWidth
+                else measurer.measure(label, style, maxLines = 1, softWrap = false).size.width + labelPadding * 2f
             }
         }
         val needed = natural.sum()
@@ -162,12 +173,16 @@ fun PillSegmentedControl(
                     )
                 }
                 options.forEachIndexed { index, label ->
+                    val icon = icons?.getOrNull(index)
+                    val color = if (index in disabled) labelColor.copy(alpha = DISABLED_LABEL_ALPHA) else labelColor
                     Box(
                         modifier = Modifier
                             .atX(starts[index])
                             .width(with(density) { widths[index].toDp() })
-                            .clickable(
+                            .selectable(
+                                selected = index == selected,
                                 enabled = enabled && index !in disabled,
+                                role = Role.RadioButton,
                                 interactionSource = null,
                                 indication = null,
                             ) {
@@ -176,16 +191,23 @@ fun PillSegmentedControl(
                                     onSelect(index)
                                 }
                             }
-                            .padding(vertical = LABEL_VERTICAL_PADDING),
+                            .then(
+                                if (icon == null) Modifier.padding(vertical = LABEL_VERTICAL_PADDING)
+                                else Modifier.heightIn(min = ICON_SEGMENT_HEIGHT),
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = label,
-                            style = style,
-                            color = if (index in disabled) labelColor.copy(alpha = DISABLED_LABEL_ALPHA) else labelColor,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        if (icon == null) {
+                            Text(
+                                text = label,
+                                style = style,
+                                color = color,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        } else {
+                            Icon(icon, contentDescription = label, tint = color, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -211,6 +233,8 @@ private const val LIGHT_TRACK_ALPHA = 0.12f
 private val DARK_PILL = Color(0xFF636366)
 
 private val TRACK_PADDING = 4.dp
+private val ICON_SEGMENT_WIDTH = 48.dp
+private val ICON_SEGMENT_HEIGHT = 32.dp
 /** Air either side of a label: past this a segment reads as a word, not a cramped tab. */
 private val LABEL_PADDING = 18.dp
 private val LABEL_VERTICAL_PADDING = 9.dp

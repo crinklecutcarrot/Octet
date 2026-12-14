@@ -35,6 +35,7 @@
     <string name="increase_lyrics_offset">Increase lyrics offset</string>
     <string name="instrumental">บรรเลง</string>
     <string name="like">ถูกใจ</string>
+    <string name="song_is_liked">กดถูกใจแล้ว</string>
     <string name="listen_together">ฟังด้วยกัน</string>
     <string name="listen_together_away">ไม่อยู่ — ที่นั่งยังถูกจองไว้</string>
     <string name="listen_together_host">เจ้าของปาร์ตี้</string>

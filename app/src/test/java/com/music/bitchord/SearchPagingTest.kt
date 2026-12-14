@@ -132,6 +132,24 @@ class SearchPagingTest {
     }
 
     @Test
+    fun `playlist header reads total tracks without counting views or duration`() {
+        val response = Json.parseToJsonElement(
+            """{
+              "musicResponsiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Playlist title"}]},
+                "secondSubtitle": {"runs": [
+                  {"text": "16K views"}, {"text": " • "}, {"text": "1,234 tracks"},
+                  {"text": " • "}, {"text": "2 hours, 15 minutes"}
+                ]}
+              }
+            }""",
+        )
+
+        assertEquals(1234, InnertubeParser.parseBrowseHeader(response)?.trackCount)
+        assertEquals(null, InnertubeParser.playlistTrackCount("16K views • 2 hours, 15 minutes"))
+    }
+
+    @Test
     fun `watch queue keeps the full artist byline for autoplay and link lookup`() {
         val json = """
         {

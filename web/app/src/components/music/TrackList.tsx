@@ -10,6 +10,7 @@ import { albumHref, artistHref, formatDuration } from './links';
 import { playList, playTrack, type ListContext } from './play';
 import { isTrackRowCurrent } from './nowPlayingMatch';
 import { PlayingIndicator } from './PlayingIndicator';
+import { LikedMark } from './FavoriteButton';
 import { TrackMenu } from './TrackMenu';
 
 type Variant = 'album' | 'playlist';
@@ -27,6 +28,7 @@ interface TrackListProps {
   fallbackArtists?: ArtistRef[];
   /** Called when the list nears its end, to load the next page of a long playlist. */
   onNearEnd?: () => void;
+  onPlayRow?: (index: number) => void;
   /** Where the list comes from: playing a row queues the list from there. Without it, a row plays alone. */
   source?: ListContext['source'];
 }
@@ -82,8 +84,8 @@ function Artists({ artists }: { artists: ArtistRef[] }) {
 }
 
 const time: Record<Variant, string> = {
-  album: 'relative justify-end pe-3 type-body tabular-nums',
-  playlist: 'relative justify-end pe-[18px] type-body tabular-nums',
+  album: 'relative justify-end gap-2 pe-3 type-body tabular-nums',
+  playlist: 'relative justify-end gap-2 pe-[18px] type-body tabular-nums',
 };
 
 interface RowProps {
@@ -111,10 +113,12 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
   return (
     <div
       className={`${row} ${rowVariant[variant]}`}
+      data-track-context
       data-variant={variant}
       data-current={current || undefined}
       data-unavailable={unavailable}
-      title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : undefined}
+      aria-disabled={unavailable === 'unreleased' || undefined}
+      title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : unavailable === 'unreleased' ? 'Unavailable on this release' : undefined}
       onDoubleClick={onPlay}
     >
       <div className={`${cell} gap-3`}>
@@ -131,7 +135,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
               )}
             </>
           ) : (
-            <span className="type-body text-secondary group-hover/row:invisible">
+            <span className={unavailable ? "type-body text-secondary opacity-45" : "type-body text-secondary group-hover/row:invisible"}>
               {current ? (
                 <PlayingIndicator playing={playing} plate={false} className="text-primary group-hover/row:invisible" />
               ) : (
@@ -186,6 +190,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
         </>
       )}
       <div className={`${cell} ${time[variant]} ${dimmed}`}>
+        {!unavailable && <LikedMark videoId={track.videoId} />}
         {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
         <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible'}>
           {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}
@@ -193,6 +198,8 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
         {!unavailable && (
           <TrackMenu
             track={track}
+            fallbackArtwork={fallbackArtwork}
+            fallbackArtists={fallbackArtists}
             source={source}
             className="absolute end-2.5 hidden size-7 place-items-center rounded-full text-key group-focus-within/row:grid group-hover/row:grid hover:bg-quinary data-open:grid"
           />
@@ -218,8 +225,9 @@ function Header() {
  * hover fill, the number (or artwork) turning into a play button. Long lists
  * are virtualized against the page's scroll container (prompt §3).
  */
-export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source }: TrackListProps) {
+export function TrackList({ tracks, variant, fallbackArtwork, fallbackArtists, onNearEnd, source, onPlayRow }: TrackListProps) {
   const playRow = (i: number) => {
+    if (onPlayRow) return onPlayRow(i);
     // Rows from another catalogue that found no YouTube Music song stay out of the queue.
     if (source) {
       const playable = tracks.filter((t) => !t.unavailable);

@@ -5,7 +5,7 @@ import { persist } from 'zustand/middleware';
 import { metered, useReducedMotion } from '@/data/spotify/canvas';
 import { lyricsGet, onGranted, urlWith } from '@/lyrics/http';
 import { queryClient } from '@/lib/queryClient';
-import { obj, parse, str, type Json } from './artistPage';
+import { normalized, obj, parse, str, type Json } from './artistPage';
 import {
   albumIdOf,
   connectionSpeedTier,
@@ -90,6 +90,25 @@ async function catalog(path: string, params: Record<string, string | number>): P
   });
   if (body === null) throw new Error('Apple Music catalogue read failed');
   return obj(parse(body));
+}
+
+/** Exact release metadata, checked against the YouTube album's edition and year. */
+export async function fetchAlbumReleaseDate(title: string, artist: string, year: string, count: number): Promise<string | null> {
+  const root = await catalog('search', { term: title + ' ' + artist, types: 'albums', limit: 10 });
+  const nameKey = (value: string) => normalized(value.replace(/\s+-\s+(Single|EP)$/i, ''));
+  const dates = new Set<string>();
+  for (const hit of hitsOf(root, 'albums')) {
+    const attributes = obj(hit.attributes);
+    const date = str(attributes?.releaseDate);
+    if (nameKey(str(attributes?.name)) !== nameKey(title) || normalized(str(attributes?.artistName)) !== normalized(artist)) continue;
+    if (attributes?.trackCount !== count || !date.startsWith(year + '-') || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const parsed = new Date(date + 'T00:00:00Z');
+    if (!Number.isNaN(parsed.valueOf())) dates.add(date);
+  }
+  const date = dates.size === 1 ? [...dates][0] : undefined;
+  return date ? new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+  }).format(new Date(date + 'T00:00:00Z')) : null;
 }
 
 const hitsOf = (root: Json | null, type: string): Json[] =>

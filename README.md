@@ -1,3 +1,9 @@
+# Octet
+
+Octet is a fork of [BitChord](https://github.com/kushagrasinghx/BitChord) for Android and desktop. This fork includes persistent Play Next entries, desktop listening stats, and two-way Wi-Fi stats sync.
+
+The original BitChord documentation follows. Its badges and download links refer to upstream BitChord releases.
+
 <div align="center">
 
 <br/>

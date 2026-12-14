@@ -40,6 +40,17 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     get: () => ipcRenderer.invoke('bitchord-config:get'),
     set: (patch: unknown) => ipcRenderer.invoke('bitchord-config:set', patch),
   },
+  stats: {
+    summary: () => ipcRenderer.invoke('octet-stats:summary'),
+    sample: (value: unknown) => ipcRenderer.send('octet-stats:sample', value),
+    pair: () => ipcRenderer.invoke('octet-stats:pair'),
+    sync: () => ipcRenderer.invoke('octet-stats:sync'),
+    onUpdated: (callback: () => void) => {
+      const listener = () => callback();
+      ipcRenderer.on('octet-stats:updated', listener);
+      return () => ipcRenderer.removeListener('octet-stats:updated', listener);
+    },
+  },
   playback: {
     get: () => ipcRenderer.invoke('bitchord-playback:get'),
     set: (state: unknown) => ipcRenderer.invoke('bitchord-playback:set', state),

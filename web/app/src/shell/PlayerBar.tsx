@@ -47,7 +47,7 @@ export function PlayerBar() {
   });
   const playing = usePlayer((s) => s.status === 'playing');
   const loading = usePlayer((s) => s.status === 'loading' || s.status === 'buffering');
-  const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.autoplay && s.index >= 0));
+  const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.libraryHasMore || s.repeat !== 'off' || (s.autoplay && s.index >= 0));
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);
   const prevPulse = usePlayer((s) => s.prevPulse);

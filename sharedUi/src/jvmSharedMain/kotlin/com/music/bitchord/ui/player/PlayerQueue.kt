@@ -4,6 +4,7 @@ import com.music.bitchord.ui.components.trackArtSize
 import androidx.compose.ui.layout.ContentScale
 import com.music.bitchord.sharedui.resources.*
 import com.music.bitchord.ui.components.ExplicitSongTitle
+import com.music.bitchord.ui.components.SongRowLikedIcon
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -266,7 +267,9 @@ internal fun splitQueue(queue: List<Song>, currentIndex: Int, showHistory: Boole
             QueueTier.AUTOPLAY -> autoplay += track(index, "autoplay")
         }
     }
-    val history = if (showHistory) (0 until currentIndex).map { track(it, "history") } else emptyList()
+    val history = (0 until currentIndex)
+        .filter { showHistory || queue[it].keepInQueue }
+        .map { track(it, "history") }
     return QueueTracks(track(currentIndex, "np"), user, context, autoplay, history)
 }
 
@@ -1241,6 +1244,7 @@ private fun InlineQueueRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        SongRowLikedIcon(song.videoId, song.localUri, Color.White.copy(alpha = 0.75f))
         when {
             selectionChecked != null -> Spacer(Modifier.width(24.dp))
             !preview -> handle()

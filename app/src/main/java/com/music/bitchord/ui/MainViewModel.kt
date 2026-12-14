@@ -41,6 +41,7 @@ import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.ui.navigation.AppNavigator
 import com.music.bitchord.data.innertube.Innertube
+import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.innertube.PlaybackTracker
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.auth.CapturedSession
@@ -682,6 +683,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _releaseLibrary.value += (browseId to current.copy(saved = target))
             if (YtMusicRepository.setSaved(current.playlistId, target).isSuccess) {
                 libraryStale = true
+                if (browseId.startsWith("MPREb")) refreshLibrarySongsAfterChange()
             } else {
                 _releaseLibrary.value += (browseId to current)
             }
@@ -740,6 +742,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val unliked = previous == LikeStatus.LIKE &&
                         status == LikeStatus.INDIFFERENT
                     if (unliked) forgetFromLibrary(videoId)
+                    refreshLibrarySongsAfterChange()
                 },
                 onFailure = {
                     LikeState.set(videoId, previous)
@@ -846,6 +849,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (YtMusicRepository.setSaved(current.playlistId, target).isSuccess) {
                 // The Library tab's Albums/Playlists shelf is now out of date.
                 libraryStale = true
+                if (browseId.startsWith("MPREb")) refreshLibrarySongsAfterChange()
             } else {
                 setSavedOnPage(browseId, current.saved)
             }
@@ -913,6 +917,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** In-flight liked-library continuation sync — see [syncLikedMusic]. */
     private var likedSyncJob: Job? = null
+    private var librarySongsCountJob: Job? = null
 
     /**
      * Loads the account state behind an opening track menu — the library
@@ -1306,6 +1311,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 songs = UiState.Success(
                                     songs.filterNot { it.setVideoId == setVideoId },
                                 ),
+                                totalTrackCount = page.totalTrackCount?.let { (it - 1).coerceAtLeast(0) },
                             )
                         }
                     }
@@ -1388,6 +1394,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         thumbnailUrl = added.thumbnailUrl ?: page.thumbnailUrl,
                     ),
                 ),
+                totalTrackCount = page.totalTrackCount?.plus(1),
             )
         }
     }
@@ -2089,7 +2096,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun fetchLibrary(identity: String?) {
-        val next = YtMusicRepository.library().fold(
+        val next = YtMusicRepository.library(pageSongs = true).fold(
             onSuccess = { page ->
                 // Liked Music is published with just its first page on the tab;
                 // the rest of the collection is synced into LikeState here, in
@@ -2101,7 +2108,75 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             onFailure = { UiState.Error(it.friendly()) },
         )
-        if (identity == listenerKey()) _library.value = next
+        if (identity != listenerKey()) return
+        _library.value = next
+        librarySongsCountJob?.cancel()
+        val page = (next as? UiState.Success)?.data ?: return
+        val total = page.totalLibrarySongs
+        if (total != null) publishLibrarySongsCount(total)
+        else if (page.songsContinuation != null) {
+            librarySongsCountJob = viewModelScope.launch {
+                // Give the startup feed and the Library preview time to render.
+                delay(1_000)
+                countLibrarySongs(page, identity)
+            }
+        }
+    }
+
+    private suspend fun countLibrarySongs(page: LibraryPage, identity: String?) {
+        val ids = page.librarySongs.mapTo(HashSet()) { it.videoId }
+        val tokens = HashSet<String>()
+        var token = page.songsContinuation
+        while (token != null) {
+            val current = token
+            if (identity != listenerKey() || !tokens.add(current)) return
+            val batch = retryingOrNull(FILL_IN_RETRIES_MS) {
+                if (identity == listenerKey()) YtMusicRepository.moreSongs(current).getOrNull()
+                else null
+            } ?: return
+            currentCoroutineContext().ensureActive()
+            // The Songs feed can end with a continuation containing no track rows.
+            if (batch.songs.isEmpty()) break
+            val previousSize = ids.size
+            batch.songs.forEach { ids += it.videoId }
+            // Some feeds reissue a continuation for the same rows under a
+            // new token. A partial count from that walk is not a total.
+            if (ids.size == previousSize && batch.continuation != null) return
+            token = batch.continuation
+        }
+        if (identity == listenerKey()) publishLibrarySongsCount(ids.size)
+    }
+
+    private fun refreshLibrarySongsAfterChange() {
+        if (_library.value !is UiState.Success) return
+        val identity = listenerKey()
+        librarySongsCountJob?.cancel()
+        librarySongsCountJob = viewModelScope.launch {
+            // Coalesce successive edits, and refresh only the feed that changed.
+            delay(350)
+            val songs = YtMusicRepository.librarySongsPage().getOrNull() ?: return@launch
+            currentCoroutineContext().ensureActive()
+            if (identity != listenerKey()) return@launch
+            val library = (_library.value as? UiState.Success)?.data ?: return@launch
+            val updated = library.copy(
+                librarySongs = songs.songs,
+                songsContinuation = songs.continuation,
+                songsShuffle = songs.shuffle,
+                totalLibrarySongs = songs.header?.trackCount,
+            )
+            _library.value = UiState.Success(updated)
+            val total = updated.totalLibrarySongs
+            if (total != null) publishLibrarySongsCount(total)
+            else countLibrarySongs(updated, identity)
+        }
+    }
+
+    private fun publishLibrarySongsCount(count: Int) {
+        val library = (_library.value as? UiState.Success)?.data ?: return
+        _library.value = UiState.Success(library.copy(totalLibrarySongs = count))
+        _detailStack.value = _detailStack.value.map { page ->
+            if (page.browseId == YtMusicRepository.LIBRARY_SONGS) page.copy(totalTrackCount = count) else page
+        }
     }
 
     /**
@@ -2872,6 +2947,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun openLibrarySongs(title: String, library: LibraryPage) {
+        val browseId = YtMusicRepository.LIBRARY_SONGS
+        if (_detailStack.value.lastOrNull()?.browseId == browseId) return
+        _detailStack.value += DetailPage(
+            browseId = browseId,
+            title = title,
+            subtitle = "",
+            thumbnailUrl = null,
+            songs = UiState.Success(library.librarySongs),
+            type = BrowseType.PLAYLIST,
+            continuation = library.songsContinuation,
+            totalTrackCount = library.totalLibrarySongs,
+        )
+        BoundedContextRequests.snapshot.value
+            ?.takeIf { it.request.source.id == browseId }
+            ?.let(::applyBoundedContextSnapshot)
+    }
+
+    fun loadMoreLibrarySongs(token: String) {
+        val browseId = YtMusicRepository.LIBRARY_SONGS
+        val page = _detailStack.value.lastOrNull() ?: return
+        if (page.browseId != browseId || page.continuation != token ||
+            fillInJobs[browseId]?.isActive == true
+        ) return
+        val playback = BoundedContextRequests.snapshot.value
+        if (playback?.request?.source?.id == browseId &&
+            playback.serviceOwned && playback.continuationToken != null
+        ) return
+        fillIn(browseId, token, null, singlePage = true)
+    }
+
     fun openDetail(
         browseId: String,
         title: String,
@@ -2893,6 +2999,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val resolved = browseTypeOf(browseId, type)
+        val advertisedCount = if (resolved == BrowseType.PLAYLIST) {
+            val bareId = browseId.removePrefix("VL")
+            val card = (_library.value as? UiState.Success)?.data?.shelves
+                ?.flatMap { it.items }
+                ?.firstOrNull { it.browseId?.removePrefix("VL") == bareId }
+            InnertubeParser.playlistTrackCount(card?.subtitle.orEmpty())
+                ?: InnertubeParser.playlistTrackCount(subtitle)
+        } else null
         _detailStack.value += DetailPage(
             browseId = browseId,
             title = title,
@@ -2900,6 +3014,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             thumbnailUrl = thumbnailUrl,
             songs = UiState.Loading,
             type = resolved,
+            totalTrackCount = advertisedCount,
         )
         viewModelScope.launch {
             var sections = emptyList<HomeShelf>()
@@ -2919,6 +3034,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var credit: String? = null
             /** Set when the track list carries on past its first response. */
             var more: String? = null
+            var totalTrackCount: Int? = null
             /** Tracks YouTube offers to round the playlist out — see [DetailPage.suggestedSongs]. */
             var suggested: List<Song> = emptyList()
             /** Whether this release is already saved — see [DetailPage.library]. */
@@ -2999,6 +3115,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             // title is what the user just tapped, and must not
                             // be swapped for the header's wording underneath them.
                             page.header?.let { header ->
+                                totalTrackCount = header.trackCount
                                 if (title.isBlank()) name = header.title
                                 // Album cards often only carry the artist, while
                                 // the page header also carries the release year.
@@ -3011,7 +3128,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                                 if (thumbnailUrl == null) artwork = header.thumbnailUrl
                             }
+                            if (totalTrackCount == null && page.continuation == null) {
+                                totalTrackCount = page.songs.size
+                            } else if (totalTrackCount == null) {
+                                totalTrackCount = advertisedCount
+                            }
                             description = page.description
+                            sections = page.releaseShelves
                             if (page.songs.isEmpty()) {
                                 UiState.Error(text(R.string.no_tracks_here))
                             } else {
@@ -3040,6 +3163,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         subtitle = credit ?: it.subtitle,
                         suggestedSongs = suggested,
                         continuation = more,
+                        totalTrackCount = totalTrackCount,
                         library = library,
                         description = description,
                         subscriberCountText = subscriberCountText,
@@ -3072,13 +3196,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             thumbnailUrl = thumbnailUrl,
             songs = UiState.Loading,
             type = BrowseType.PLAYLIST,
+            loadingTrackPages = true,
         )
         viewModelScope.launch {
             val playlistId = browseId.removePrefix(SPOTIFY_PAGE_PREFIX)
             fun open() = _detailStack.value.any { it.browseId == browseId }
-            fun setSongs(songs: UiState<List<Song>>) {
+            fun setSongs(songs: UiState<List<Song>>, loadingPages: Boolean = false) {
                 _detailStack.value = _detailStack.value.map {
-                    if (it.browseId == browseId) it.copy(songs = songs) else it
+                    if (it.browseId == browseId) it.copy(songs = songs, loadingTrackPages = loadingPages) else it
                 }
             }
             // The list only had a thumbnail; the full-size cover replaces it
@@ -3091,7 +3216,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             val tracks = runCatching {
                 SpotifyLibrary.tracks(playlistId) { soFar ->
-                    setSongs(UiState.Success(soFar.map { it.asPendingSong() }))
+                    setSongs(UiState.Success(soFar.map { it.asPendingSong() }), loadingPages = true)
                 }
             }.getOrElse {
                 setSongs(UiState.Error(it.message ?: text(R.string.failed)))
@@ -3101,6 +3226,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 setSongs(UiState.Error(text(R.string.spotify_empty_tracks)))
                 return@launch
             }
+            setSongs(UiState.Success(tracks.map { it.asPendingSong() }))
             val gate = Semaphore(SPOTIFY_MATCH_PARALLELISM)
             coroutineScope {
                 tracks.forEachIndexed { index, track ->
@@ -3275,7 +3401,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * for. A page that adds nothing new (below) is the other exit, for a feed
      * that loops back on itself instead of running dry.
      */
-    private fun fillIn(browseId: String, token: String, artworkFallback: String?) {
+    private fun fillIn(
+        browseId: String,
+        token: String,
+        artworkFallback: String?,
+        singlePage: Boolean = false,
+    ) {
         fillInJobs[browseId]?.cancel()
         fillInJobs[browseId] = viewModelScope.launch {
             // Publish and draw the first response before spending the shared
@@ -3318,19 +3449,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val addedSuggested = fetched.suggested
                         .filter { it.videoId !in knownVideoIds && knownSuggested.add(it.videoId) }
                         .withArtwork(artworkFallback)
-                    if (added.isEmpty() && addedSuggested.isEmpty()) return@map current
+                    if (added.isEmpty() && addedSuggested.isEmpty()) {
+                        return@map if (singlePage) current.copy(continuation = null) else current
+                    }
                     progressed = true
                     current.copy(
                         songs = UiState.Success(existing + added),
                         suggestedSongs = current.suggestedSongs + addedSuggested,
-                        continuation = fetched.continuation,
+                        continuation = fetched.continuation.takeUnless { singlePage && it == token },
                     )
                 }
                 // A page with nothing new for any copy means the feed has looped
                 // back rather than run dry with a token still attached.
+                if (progressed || singlePage) _detailStack.value = updated
                 if (!progressed) return@launch
-                _detailStack.value = updated
-                next = fetched.continuation
+                next = fetched.continuation.takeUnless { singlePage }
             }
         }.also { job ->
             job.invokeOnCompletion {
@@ -3358,7 +3491,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // took it — a party, a Cast race) the page resumes from the newest token.
         if (snapshot.serviceOwned) {
             if (snapshot.continuationToken != null) fillInJobs.remove(browseId)?.cancel()
-        } else if (snapshot.released && snapshot.continuationToken != null &&
+        } else if (browseId != YtMusicRepository.LIBRARY_SONGS &&
+            snapshot.released && snapshot.continuationToken != null &&
             fillInJobs[browseId]?.isActive != true
         ) {
             fillIn(browseId, snapshot.continuationToken, page.thumbnailUrl)
@@ -3828,6 +3962,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun clearListenerState(restoreCached: Boolean = false) {
         _account.value = null
         likedSyncJob?.cancel()
+        librarySongsCountJob?.cancel()
         LikeState.clear()
         _playlistsLoading.value = false
         _playlists.value = emptyList()
@@ -3894,6 +4029,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Ratings and playlists belong to the account that just left; keeping
         // them would show the next signed-in user someone else's hearts.
         likedSyncJob?.cancel()
+        librarySongsCountJob?.cancel()
         LikeState.clear()
         _playlists.value = emptyList()
         _playlistOwned.value = emptyMap()

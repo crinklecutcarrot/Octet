@@ -35,6 +35,7 @@
     <string name="increase_lyrics_offset">Increase lyrics offset</string>
     <string name="instrumental">इंस्ट्रूमेंटल</string>
     <string name="like">पसंद</string>
+    <string name="song_is_liked">पसंद किया गया</string>
     <string name="listen_together">साथ में सुनें</string>
     <string name="listen_together_away">दूर हैं — उनकी जगह रखी है</string>
     <string name="listen_together_host">होस्ट</string>

@@ -98,7 +98,7 @@ function TopResult({ item }: { item: MusicItem }) {
     </>
   );
   return (
-    <div className={topCard}>
+    <div data-track-context className={topCard}>
       {href ? (
         <PrefetchLink to={href} className={top}>
           {body}

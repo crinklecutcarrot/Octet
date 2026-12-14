@@ -8,10 +8,11 @@ import { ShelfSkeleton } from './ShelfSkeleton';
 
 const sectionTitle = 'mx-(--body-gutter) mt-3';
 
-export function HomeSkeleton() {
+export function HomeSkeleton({ headerContent }: { headerContent?: React.ReactNode } = {}) {
   return (
     <div aria-busy="true">
       <PageHeader title="Home" />
+      {headerContent}
       <ShelfSkeleton kind="editorial" />
       <ShelfSkeleton kind="tracks" />
       <ShelfSkeleton kind="square" />

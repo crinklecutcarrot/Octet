@@ -35,6 +35,7 @@
     <string name="increase_lyrics_offset">Increase lyrics offset</string>
     <string name="instrumental">Инструментал</string>
     <string name="like">Нравится</string>
+    <string name="song_is_liked">Понравилось</string>
     <string name="listen_together">Слушать вместе</string>
     <string name="listen_together_away">Отошёл — место сохранено</string>
     <string name="listen_together_host">Хост</string>

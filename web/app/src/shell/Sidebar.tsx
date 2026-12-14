@@ -1,3 +1,5 @@
+import { CollectionMenu } from '@/components/music/CollectionMenu';
+import { Artwork } from '@/components/music/Artwork';
 import { ArrowUpRight, ListMusic, Settings } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
@@ -147,10 +149,12 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
         {playlists.data?.map((playlist) => {
           const isCurrent = isQueueSourceCurrent(activeSource, 'playlist', playlist.id);
           return (
-            <li key={playlist.id}>
-              <SectionNavLink to={hrefFor(playlist) ?? '/library/playlists'} className={item} onNavigate={onNavigate}>
+            <li key={playlist.id} data-context-menu className="group/playlist relative">
+              <SectionNavLink to={hrefFor(playlist) ?? '/library/playlists'} className={item + " pe-9"} onNavigate={onNavigate}>
                 <span className={icon}>
-                  <ListMusic size={17} strokeWidth={1.8} />
+                  {playlist.thumbnail ? (
+                    <Artwork src={playlist.thumbnail} displayWidth={24} radius={5} />
+                  ) : <ListMusic size={17} strokeWidth={1.8} />}
                 </span>
                 <span className={navLabel}>{playlist.title}</span>
                 {isCurrent && (
@@ -161,6 +165,10 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
                   />
                 )}
               </SectionNavLink>
+              <CollectionMenu
+                collection={{ id: playlist.id, title: playlist.title, kind: 'playlist', artwork: playlist.thumbnail }}
+                className="absolute inset-y-0 end-1.5 my-auto grid size-6 place-items-center rounded-full text-secondary opacity-0 transition-opacity group-hover/playlist:opacity-100 focus-visible:opacity-100 hover:bg-quaternary data-open:opacity-100"
+              />
             </li>
           );
         })}
@@ -190,7 +198,9 @@ function SpotifyNav({ onNavigate }: { onNavigate: () => void }) {
             <li key={playlist.id}>
               <SectionNavLink to={`/spotify/playlist/${encodeURIComponent(playlist.id)}`} className={item} onNavigate={onNavigate}>
                 <span className={icon}>
-                  <ListMusic size={17} strokeWidth={1.8} />
+                  {playlist.imageUrl ? (
+                    <Artwork src={playlist.imageUrl} displayWidth={24} radius={5} />
+                  ) : <ListMusic size={17} strokeWidth={1.8} />}
                 </span>
                 <span className={navLabel}>{playlist.name}</span>
                 {isCurrent && (
@@ -234,7 +244,7 @@ export function Sidebar() {
             to="/home"
             state={{ restoreScroll: true }}
             className="inline-flex items-center gap-2 rounded-[6px]"
-            aria-label="BitChord, Home"
+            aria-label="Octet, Home"
             onClick={(e) => {
               if (location.pathname === '/home') {
                 e.preventDefault();
@@ -245,7 +255,7 @@ export function Sidebar() {
           >
             {/* White on dark, as Apple's own wordmark; tints to the artist's colour on artist pages while leaving the text primary. */}
             <LogoMark size={22} className="transition-colors duration-200 [color:var(--artist-icon,var(--systemPrimary))]" />
-            <span className="type-[700_19px/24px] tracking-[-0.01em]">BitChord</span>
+            <span className="type-[700_19px/24px] tracking-[-0.01em]">Octet</span>
           </PrefetchLink>
         </div>
         <div className="relative z-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-1 [mask-image:linear-gradient(180deg,transparent_0%,#000_10px,#000_calc(100%-12px),transparent_100%)] [scrollbar-width:none]">

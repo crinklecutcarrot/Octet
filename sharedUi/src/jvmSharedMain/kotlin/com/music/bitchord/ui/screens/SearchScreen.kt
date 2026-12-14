@@ -81,6 +81,7 @@ import com.music.bitchord.data.model.EntityType
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.RowMoreButton
+import com.music.bitchord.ui.components.SongRowLikedIcon
 import com.music.bitchord.ui.components.ROW_DIVIDER_INSET
 import com.music.bitchord.ui.components.SearchField
 import com.music.bitchord.ui.components.SongRow
@@ -556,6 +557,7 @@ private fun TopResultCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            SongRowLikedIcon(song.videoId, song.localUri)
             RowMoreButton(
                 onClick = onLongPress,
                 tint = MaterialTheme.colorScheme.onSurface,
@@ -797,6 +799,7 @@ private fun TypeaheadSongRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            SongRowLikedIcon(song.videoId, song.localUri)
         }
     }
 }
@@ -994,6 +997,7 @@ private fun RecentSearchEntityRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (entity.entityType == EntityType.TRACK) SongRowLikedIcon(entity.id)
             Box(
                 modifier = Modifier
                     .size(40.dp)

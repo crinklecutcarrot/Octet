@@ -24,6 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.CornerRadius
@@ -99,6 +100,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.data.model.isMatchPending
 import com.music.bitchord.data.model.isMatchMissing
 import androidx.compose.ui.draw.alpha
@@ -294,6 +296,7 @@ fun SongRow(
      * repeat the same cover — an album's own track listing.
      */
     trackNumber: Int? = null,
+    playCountLabel: String? = null,
     /**
      * The artist line, and the track number when there is one.
      *
@@ -336,16 +339,17 @@ fun SongRow(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     SwipeToQueueBox(
-        onSwipeToQueue = onSwipeToQueue,
+        onSwipeToQueue = onSwipeToQueue.takeUnless { song.isUnavailable },
         modifier = modifier,
     ) {
         SongRowContent(
             song = song,
             onClick = onClick,
-            onLongPress = onLongPress,
-            onMore = onMore ?: onLongPress,
+            onLongPress = onLongPress.takeUnless { song.isUnavailable },
+            onMore = (onMore ?: onLongPress).takeUnless { song.isUnavailable },
             modifier = if (onSwipeToQueue != null) Modifier.background(rowBackground) else modifier,
             trackNumber = trackNumber,
+            playCountLabel = playCountLabel,
             subtitleColor = subtitleColor,
             downloadedTint = downloadedTint,
             isCurrent = isCurrent,
@@ -478,6 +482,29 @@ private fun QueueSwipeLabel(playNext: Boolean) {
     }
 }
 
+val LocalSongRowLikes = compositionLocalOf<((String, String?) -> Boolean)?> { null }
+
+@Composable
+fun SongRowLikedIcon(
+    videoId: String?,
+    localUri: String? = null,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    val isLiked = LocalSongRowLikes.current ?: return
+    if (videoId == null) return
+    val liked by remember(isLiked, videoId, localUri) {
+        derivedStateOf { isLiked(videoId, localUri) }
+    }
+    if (liked) {
+        Icon(
+            imageVector = BitChordIcons.StarFilled,
+            contentDescription = stringResource(Res.string.song_is_liked),
+            tint = tint,
+            modifier = Modifier.padding(start = 8.dp).size(16.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SongRowContent(
@@ -487,6 +514,7 @@ private fun SongRowContent(
     onMore: (() -> Unit)?,
     modifier: Modifier = Modifier,
     trackNumber: Int? = null,
+    playCountLabel: String? = null,
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     downloadedTint: Color? = MaterialTheme.colorScheme.primary,
     isCurrent: Boolean = false,
@@ -508,7 +536,7 @@ private fun SongRowContent(
     // A Spotify track still being matched to a YouTube Music song, or one that
     // has no match: shown, but not something a tap or a menu can act on.
     val matching = song.isMatchPending
-    val unavailable = song.isMatchMissing
+    val unavailable = song.isMatchMissing || song.isUnavailable
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -517,6 +545,7 @@ private fun SongRowContent(
             .longPressMenuClickable(
                 onClick = onClick,
                 onLongClick = onLongPress,
+                enabled = !song.isUnavailable,
                 liftPadding = PaddingValues(horizontal = PAGE_GUTTER),
             )
             .contextClick(onMore ?: onLongPress)
@@ -579,6 +608,7 @@ private fun SongRowContent(
             Spacer(Modifier.height(2.dp))
             val subtitle = listOfNotNull(
                 song.artist.takeIf { it.isNotBlank() },
+                playCountLabel,
                 song.downloadFormat,
             ).joinToString(" · ")
             val quality = if (showSourceQuality) song.sourceQualityBadge() else null
@@ -599,7 +629,7 @@ private fun SongRowContent(
                 )
             }
         }
-        if (downloadedTint != null) {
+        if (downloadedTint != null && !song.isUnavailable) {
             DownloadedBadge(song.videoId, downloadedTint)
         }
         if (selected) {
@@ -620,6 +650,7 @@ private fun SongRowContent(
                 modifier = Modifier.size(20.dp),
             )
         }
+        if (!matching && !unavailable) SongRowLikedIcon(song.videoId, song.localUri, subtitleColor)
         if (matching) {
             Spacer(Modifier.width(8.dp))
             CircularProgressIndicator(

@@ -9,6 +9,10 @@
  * variants are the ones used here (report §9).
  */
 
+:root[data-local-desktop-font] {
+  --font-family: 'SF Pro Display', 'DM Sans', system-ui, 'Segoe UI', Arial, sans-serif;
+}
+
 :root {
   /* ---- Type ------------------------------------------------------------ */
   --font-family: 'DM Sans', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;

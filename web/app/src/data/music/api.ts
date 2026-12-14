@@ -22,6 +22,7 @@ import type {
   ArtistPage,
   BrowseLink,
   BrowsePage,
+  LibraryShuffleTarget,
   CategoryGroup,
   PlaylistPage,
   SearchResults,
@@ -114,7 +115,19 @@ export async function fetchSuggestions(input: string): Promise<Suggestions> {
 
 export async function fetchAlbum(id: string): Promise<AlbumPage> {
   const yt = await getMusicClient();
-  return mapAlbum(id, await yt.music.getAlbum(id));
+  const { YTMusic } = await import('youtubei.js/web');
+  const response = await yt.actions.execute('/browse', { browseId: id, client: 'YTMUSIC' });
+  if (!response.success) throw new Error('Could not load the album');
+  const unavailable = new Map<number, string>();
+  const shelf = collect(response.data, 'musicShelfRenderer')[0];
+  for (const row of collect(shelf?.contents, 'musicResponsiveListItemRenderer')) {
+    if (row.musicItemRendererDisplayPolicy !== 'MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT') continue;
+    const index = Number.parseInt(runsText(row.index), 10);
+    if (!Number.isFinite(index)) continue;
+    const id = (row.playlistItemData as Raw | undefined)?.videoId;
+    unavailable.set(index, typeof id === 'string' ? id : 'unavailable:album:' + index);
+  }
+  return mapAlbum(id, new YTMusic.Album(response), unavailable);
 }
 
 /** How many top songs an artist page lists, as on the phone. */
@@ -151,7 +164,9 @@ function playlistTracks(page: YTMusic.Playlist): Paged<Track[]> {
 export async function fetchPlaylist(id: string): Promise<{ page: PlaylistPage; more: Paged<Track[]>['next'] }> {
   const yt = await getMusicClient();
   const playlist = await yt.music.getPlaylist(id);
-  return { page: mapPlaylist(id, playlist), more: playlistTracks(playlist).next };
+  const { YTNodes } = await import('youtubei.js/web');
+  const editableHeader = playlist.page.contents_memo?.getType(YTNodes.MusicEditablePlaylistDetailHeader)?.[0];
+  return { page: mapPlaylist(id, playlist, editableHeader), more: playlistTracks(playlist).next };
 }
 
 /** See All, moods and genres: whatever the browse id renders as. */
@@ -199,17 +214,24 @@ function runsText(node: unknown): string {
 /** One library page, a page of it at a time: grids continue as grids, song lists as song lists. */
 export async function fetchLibrary(section: LibrarySection): Promise<Paged<BrowsePage>> {
   const yt = await getSignedInnertube();
-  const { YTNodes } = await import('youtubei.js/web');
+  const { Parser, YTNodes } = await import('youtubei.js/web');
   const { title, browseId } = LIBRARY_SECTIONS[section];
-  const response = await yt.actions.execute('/browse', { browseId, client: 'YTMUSIC', parse: true });
+  const raw = await yt.actions.execute('/browse', {
+    browseId,
+    ...(section === 'songs' ? { params: 'ggMGKgQIABAB' } : {}),
+    client: 'YTMUSIC',
+  });
+  if (!raw.success) throw new Error('Could not load the library');
+  const response = Parser.parseResponse(raw.data);
   const memo = response.contents_memo;
   const grids = memo?.getType(YTNodes.Grid) ?? [];
   const lists = [...(memo?.getType(YTNodes.MusicShelf) ?? []), ...(memo?.getType(YTNodes.MusicPlaylistShelf) ?? [])];
   const carousels = memo?.getType(YTNodes.MusicCarouselShelf) ?? [];
   const page = mapBrowse({ sections: [...grids, ...lists, ...carousels] }, title);
   // History is several lists ("Today", "Yesterday"); the rest is one grid or one list.
-  const token = (grids[0]?.continuation ?? (lists.length === 1 ? lists[0]?.continuation : null)) || null;
-  return { data: { ...page, title }, next: token ? () => orEnd(() => libraryContinuation(token, title), emptyPage(title)) : null };
+  const token = grids[0]?.continuation ?? lists.find((list) => list.continuation)?.continuation ?? null;
+  const shuffleTarget = section === 'songs' ? libraryShuffleTarget(raw.data) : undefined;
+  return { data: { ...page, title, shuffleTarget }, next: token ? () => orEnd(() => libraryContinuation(token, title), emptyPage(title)) : null };
 }
 
 const emptyPage = (title: string): BrowsePage => ({ title, shelves: [], grid: [], tracks: [] });
@@ -220,14 +242,18 @@ async function libraryContinuation(token: string, title: string): Promise<Paged<
   const contents = response.continuation_contents as unknown as
     | { type: string; items?: unknown[]; contents?: unknown[]; continuation?: string | null }
     | undefined;
-  const section =
-    contents?.type === 'GridContinuation'
-      ? { type: 'Grid', items: contents.items ?? [] }
-      : { type: 'MusicShelf', contents: contents?.contents ?? [] };
-  const next = contents?.continuation || null;
+  const { YTNodes } = await import('youtubei.js/web');
+  const appended = response.on_response_received_actions?.firstOfType(YTNodes.AppendContinuationItemsAction);
+  if (!contents && !appended) throw new Error('Could not load more library items');
+  const items = contents?.items ?? contents?.contents ?? appended?.contents ?? [];
+  const section = contents?.type === 'GridContinuation'
+    ? { type: 'Grid', items }
+    : { type: 'MusicShelf', contents: items };
+  const next = contents?.continuation ?? appended?.contents.find((item) => item.is(YTNodes.ContinuationItem))
+    ?.as(YTNodes.ContinuationItem).endpoint.payload.token ?? null;
   return {
     data: mapBrowse({ sections: [section] }, title),
-    next: next ? () => orEnd(() => libraryContinuation(next, title), emptyPage(title)) : null,
+    next: typeof next === 'string' && next !== token ? () => orEnd(() => libraryContinuation(next, title), emptyPage(title)) : null,
   };
 }
 
@@ -237,13 +263,64 @@ export async function fetchLibraryPlaylists(): Promise<MusicItem[]> {
   return data.grid.filter((item) => item.kind === 'playlist');
 }
 
+export type AlbumCreditRole = 'performed' | 'written' | 'produced';
+
+export async function fetchAlbumCredits(
+  tracks: readonly Track[],
+  albumArtists: readonly { name: string }[],
+  signal: AbortSignal,
+): Promise<Record<AlbumCreditRole, string[]>> {
+  const yt = await getMusicClient();
+  const roles = {
+    performed: /^(performed by|artist)$/i,
+    written: /writ|compos|lyric/i,
+    produced: /produc/i,
+  };
+  const names = { performed: new Map<string, string>(), written: new Map<string, string>(), produced: new Map<string, string>() };
+  const distinct = [...new Map(tracks.filter((track) => !track.unavailable).map((track) => [track.videoId, track])).values()];
+  for (let index = 0; index < distinct.length; index += 4) {
+    signal.throwIfAborted();
+    const responses = await Promise.allSettled(distinct.slice(index, index + 4).map(async (track) => {
+      if (!/^[\w-]{11}$/.test(track.videoId)) return [];
+      const response = await yt.actions.execute('/browse', { browseId: 'MPTC' + track.videoId, client: 'YTMUSIC' });
+      const credits = collect(response.data, 'dismissableDialogContentSectionRenderer').map((section) => ({
+        role: runsText(section.title),
+        names: runsText(section.subtitle).split(/\n|\s*[•·]\s*|,\s+/).map((name) => name.trim()).filter(Boolean),
+      }));
+      const performers = credits.filter((credit) => roles.performed.test(credit.role)).flatMap((credit) => credit.names);
+      const artists = [...albumArtists, ...track.artists].map((artist) => normalizedArtistName(artist.name));
+      if (performers.length && !performers.some((name) => artists.includes(normalizedArtistName(name)))) return [];
+      return credits;
+    }));
+    for (const response of responses) {
+      if (response.status !== 'fulfilled') continue;
+      for (const credit of response.value) {
+        for (const role of Object.keys(roles) as AlbumCreditRole[]) {
+          if (!roles[role].test(credit.role)) continue;
+          for (const name of credit.names) {
+            const key = normalizedArtistName(name);
+            if (!names[role].has(key)) names[role].set(key, name);
+          }
+        }
+      }
+    }
+  }
+  return {
+    performed: [...names.performed.values()],
+    written: [...names.written.values()],
+    produced: [...names.produced.values()],
+  };
+}
+
 export type LikeStatus = 'LIKE' | 'DISLIKE' | 'INDIFFERENT';
 
 /** The thumbs state YouTube Music shows on its player for this track. */
 export async function fetchLikeStatus(videoId: string): Promise<LikeStatus> {
   const yt = await getSignedInnertube();
   const response = await yt.actions.execute('/next', { videoId, client: 'YTMUSIC' });
-  const button = collect((response.data as Raw).playerOverlays, 'likeButtonRenderer')[0];
+  const buttons = collect(response.data, 'likeButtonRenderer');
+  const button = buttons.find((item) => (item.target as Raw | undefined)?.videoId === videoId)
+    ?? collect((response.data as Raw).playerOverlays, 'likeButtonRenderer')[0];
   const status = button?.likeStatus;
   return status === 'LIKE' || status === 'DISLIKE' ? status : 'INDIFFERENT';
 }
@@ -281,7 +358,8 @@ export async function removeFromHistory(feedbackToken: string): Promise<void> {
 /** Adds an album or playlist to the library, or removes it: YouTube saves both by liking the list. */
 export async function setListSaved(playlistId: string, saved: boolean): Promise<void> {
   const yt = await getSignedInnertube();
-  await yt.actions.execute(saved ? '/like/like' : '/like/removelike', { target: { playlistId }, client: 'YTMUSIC' });
+  const response = await yt.actions.execute(saved ? '/like/like' : '/like/removelike', { target: { playlistId }, client: 'YTMUSIC' });
+  if (!response.success || (response.data as Raw | undefined)?.error) throw new Error('YouTube Music refused the library change');
 }
 
 export interface PlaylistOption {
@@ -307,12 +385,30 @@ export async function fetchPlaylistOptions(videoId: string): Promise<PlaylistOpt
 }
 
 export async function addToPlaylist(playlistId: string, videoId: string): Promise<void> {
+  await addTracksToPlaylist(playlistId, [videoId]);
+}
+
+export async function addTracksToPlaylist(playlistId: string, videoIds: string[]): Promise<void> {
   const yt = await getSignedInnertube();
-  await yt.actions.execute('/browse/edit_playlist', {
-    playlistId: playlistId.replace(/^VL/, ''),
-    actions: [{ action: 'ACTION_ADD_VIDEO', addedVideoId: videoId, dedupeOption: 'DEDUPE_OPTION_SKIP' }],
-    client: 'YTMUSIC',
-  });
+  for (let index = 0; index < videoIds.length; index += 50) {
+    const response = await yt.actions.execute('/browse/edit_playlist', {
+      playlistId: playlistId.replace(/^VL/, ''),
+      actions: videoIds.slice(index, index + 50).map((addedVideoId) => ({
+        action: 'ACTION_ADD_VIDEO', addedVideoId, dedupeOption: 'DEDUPE_OPTION_SKIP',
+      })),
+      client: 'YTMUSIC',
+    });
+    const data = response.data as Raw | undefined;
+    if (!response.success || data?.error || (data?.status && data.status !== 'STATUS_SUCCEEDED')) {
+      throw new Error('YouTube Music refused the playlist edit');
+    }
+  }
+}
+
+export async function deletePlaylist(playlistId: string): Promise<void> {
+  const yt = await getSignedInnertube();
+  const response = await yt.actions.execute('/playlist/delete', { playlistId: playlistId.replace(/^VL/, ''), client: 'YTMUSIC' });
+  if (!response.success || (response.data as Raw | undefined)?.error) throw new Error('YouTube Music refused the deletion');
 }
 
 /**
@@ -383,6 +479,71 @@ function panelCuts(raw: Raw): YTNodes.PlaylistPanelVideo[] {
     ? [raw.primary, ...((raw.counterpart as unknown[] | undefined) ?? [])]
     : [raw]) as (YTNodes.PlaylistPanelVideo | null | undefined)[];
   return cuts.filter((c): c is YTNodes.PlaylistPanelVideo => c?.type === 'PlaylistPanelVideo');
+}
+
+/** YouTube Music's station for a whole playlist or an album's backing list. */
+export async function fetchCollectionMix(playlistId: string, videoId: string): Promise<Track[]> {
+  const yt = await getMusicClient();
+  const { YTNodes } = await import('youtubei.js/web');
+  const response = await yt.actions.execute('/next', {
+    playlistId: 'RDAMPL' + playlistId.replace(/^VL/, ''),
+    videoId,
+    isAudioOnly: true,
+    client: 'YTMUSIC',
+    parse: true,
+  });
+  const panel = response.contents_memo?.getType(YTNodes.PlaylistPanel)?.[0];
+  return ((panel?.contents ?? []) as unknown as Raw[])
+    .flatMap((row) => panelCandidate(row)?.track ?? []);
+}
+
+/** The Shuffle action from the signed-in Songs page, scoped to its shuffle badge. */
+export function libraryShuffleTarget(data: unknown): LibraryShuffleTarget | undefined {
+  for (const row of collect(data, 'musicResponsiveListItemRenderer')) {
+    const badge = collect(row.thumbnail, 'musicIconBadgeRenderer')[0];
+    if ((badge?.icon as Raw | undefined)?.iconType !== 'MUSIC_SHUFFLE') continue;
+    const endpoint = (row.navigationEndpoint as Raw | undefined)?.watchPlaylistEndpoint as Raw | undefined;
+    if (typeof endpoint?.playlistId !== 'string') continue;
+    let params = typeof endpoint.params === 'string' ? endpoint.params : undefined;
+    if (params) {
+      try { params = decodeURIComponent(params); } catch { /* Already usable as sent. */ }
+    }
+    return { playlistId: endpoint.playlistId, videoId: typeof endpoint.videoId === 'string' ? endpoint.videoId : undefined, params };
+  }
+}
+
+export async function fetchLibraryShuffle(
+  target: LibraryShuffleTarget,
+  preferAudio: boolean,
+  continuation?: string,
+): Promise<Paged<Track[]>> {
+  const yt = await getSignedInnertube();
+  const { Parser, YTNodes } = await import('youtubei.js/web');
+  const raw = await yt.actions.execute('/next', {
+    ...(continuation ? { continuation } : target),
+    isAudioOnly: true,
+    client: 'YTMUSIC',
+  });
+  if (!raw.success) throw new Error('Could not load the library shuffle');
+  const parsed = Parser.parseResponse(raw.data);
+  const panel = parsed.contents_memo?.getType(YTNodes.PlaylistPanel)?.[0];
+  const continued = parsed.continuation_contents;
+  const append = parsed.on_response_received_actions?.firstOfType(YTNodes.AppendContinuationItemsAction);
+  const rows = panel?.contents ?? (continued && 'contents' in continued ? continued.contents : null) ?? append?.contents ?? [];
+  const rawPanel = collect(raw.data, 'playlistPanelRenderer')[0] ?? collect(raw.data, 'playlistPanelContinuation')[0];
+  const next = collect(rawPanel ?? raw.data, 'nextRadioContinuationData')[0]?.continuation
+    ?? collect(rawPanel ?? raw.data, 'nextContinuationData')[0]?.continuation
+    ?? collect(rawPanel ?? raw.data, 'continuationCommand')[0]?.token;
+  const tracks = (rows as unknown as Raw[]).flatMap((row) => {
+    const cuts = panelCuts(row);
+    const primary = cuts[0];
+    const candidate = primary && panelCandidate(row, !preferAudio && isMusicVideo(primary));
+    return candidate?.track ?? [];
+  });
+  return {
+    data: tracks,
+    next: typeof next === 'string' && next !== continuation ? () => fetchLibraryShuffle(target, preferAudio, next) : null,
+  };
 }
 
 /** One watch-queue row as a track: the catalogue song (the cut with an album), or its music video for [wantVideo]. */
@@ -498,10 +659,13 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
  * a name is not an identity, so only a result that answers to it exactly is
  * opened, never the nearest one.
  */
-export async function findArtistPageId(name: string): Promise<string | null> {
+export async function findArtistPageId(name: string, requireUnique = false): Promise<string | null> {
   if (!normalizedArtistName(name)) return null;
   const results = await fetchSearch(name);
-  return [...results.top, ...results.artists].find((item) => item.kind === 'artist' && isExactArtistMatch(item.title, name))?.id ?? null;
+  const ids = [...new Set([...results.top, ...results.artists]
+    .filter((item) => item.kind === 'artist' && isExactArtistMatch(item.title, name))
+    .map((item) => item.id))];
+  return requireUnique && ids.length !== 1 ? null : ids[0] ?? null;
 }
 
 /**

@@ -2,6 +2,7 @@ import {
   infiniteQueryOptions,
   queryOptions,
   useInfiniteQuery,
+  useIsMutating,
   useMutation,
   useQuery,
   type InfiniteData,
@@ -99,7 +100,7 @@ export function useYouTubeReady(): { ready: boolean; missing: boolean } {
 
 export function useAlbum(id: string) {
   const { ready } = useYouTubeReady();
-  return useQuery({ ...albumQuery(id), enabled: ready });
+  return useQuery({ ...albumQuery(id), enabled: ready && !!id });
 }
 export function useArtist(id: string) {
   const { ready } = useYouTubeReady();
@@ -127,7 +128,7 @@ export function useHome() {
 }
 export function usePlaylist(id: string) {
   const { ready } = useYouTubeReady();
-  return useInfiniteQuery({ ...playlistQuery(id), enabled: ready });
+  return useInfiniteQuery({ ...playlistQuery(id), enabled: ready && !!id });
 }
 
 /** Typeahead: debounced, and anonymous like the app's (Innertube.searchTypeahead). */
@@ -202,27 +203,83 @@ export function useLibraryPlaylists() {
 
 const likeKey = (videoId: string) => ['music', 'like', videoId] as const;
 
-export function useLikeStatus(videoId: string | null) {
+const likedIdsKey = ['music', 'library', 'liked-track-ids'] as const;
+
+function useLikedIds(videoId: string | null) {
   const signedIn = useSignedIn();
   return useQuery({
+    queryKey: likedIdsKey,
+    enabled: signedIn && !!videoId && !videoId.startsWith('src:'),
+    staleTime: STALE,
+    select: (ids: Set<string>) => (videoId ? ids.has(videoId) : false),
+    queryFn: async ({ signal }) => {
+      const { page, more } = await fetchPlaylist(LIKED_MUSIC_PLAYLIST);
+      const ids = new Set(page.tracks.map((track) => track.videoId));
+      let next = more;
+      while (next && !signal.aborted) {
+        const page = await next();
+        for (const track of page.data) ids.add(track.videoId);
+        next = page.next;
+      }
+      return ids;
+    },
+  });
+}
+
+export function useLikedTrack(videoId: string | null) {
+  const membership = useLikedIds(videoId);
+  const status = useQuery<LikeStatus>({ queryKey: likeKey(videoId ?? ''), enabled: false });
+  return status.data === 'LIKE' || (status.data !== 'DISLIKE' && membership.data === true);
+}
+
+export function useLikeStatus(videoId: string | null) {
+  const signedIn = useSignedIn();
+  const membership = useLikedIds(videoId);
+  const status = useQuery({
     queryKey: likeKey(videoId ?? ''),
     queryFn: () => fetchLikeStatus(videoId!),
     enabled: signedIn && !!videoId,
     staleTime: 5 * 60_000,
   });
+  return membership.data && status.data !== 'DISLIKE'
+    ? { ...status, data: 'LIKE' as const, isPending: false }
+    : status;
 }
 
 /** Like or unlike, shown at once and put back if YouTube refuses. */
 export function useSetLiked() {
   return useMutation({
     mutationFn: ({ videoId, liked }: { videoId: string; liked: boolean }) => setTrackLiked(videoId, liked),
-    onMutate: ({ videoId, liked }) => {
+    onMutate: async ({ videoId, liked }) => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: likeKey(videoId), exact: true }),
+        queryClient.cancelQueries({ queryKey: likedIdsKey, exact: true }),
+      ]);
+      const wasLiked = queryClient.getQueryData<Set<string>>(likedIdsKey)?.has(videoId);
       const previous = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
+      queryClient.setQueryData<Set<string>>(likedIdsKey, (ids) => {
+        if (!ids) return ids;
+        const copy = new Set(ids);
+        copy.delete(videoId);
+        return copy;
+      });
+      if (liked) queryClient.setQueryData<Set<string>>(likedIdsKey, (ids) => ids && new Set(ids).add(videoId));
       queryClient.setQueryData<LikeStatus>(likeKey(videoId), liked ? 'LIKE' : 'INDIFFERENT');
-      return { previous };
+      return { previous, wasLiked };
     },
-    onError: (_error, { videoId }, context) => queryClient.setQueryData(likeKey(videoId), context?.previous),
+    onError: (_error, { videoId }, context) => {
+      if (context?.previous) queryClient.setQueryData(likeKey(videoId), context.previous);
+      else queryClient.resetQueries({ queryKey: likeKey(videoId), exact: true });
+      queryClient.setQueryData<Set<string>>(likedIdsKey, (ids) => {
+        if (!ids || context?.wasLiked == null) return ids;
+        const copy = new Set(ids);
+        if (context.wasLiked) copy.add(videoId);
+        else copy.delete(videoId);
+        return copy;
+      });
+    },
     onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: likedIdsKey });
       void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'songs'] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', LIKED_MUSIC_PLAYLIST] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${LIKED_MUSIC_PLAYLIST}`] });
@@ -234,14 +291,36 @@ export function useSetLiked() {
 export function useSetDisliked() {
   return useMutation({
     mutationFn: ({ videoId, disliked }: { videoId: string; disliked: boolean }) => setTrackDisliked(videoId, disliked),
-    onMutate: ({ videoId, disliked }) => {
+    onMutate: async ({ videoId, disliked }) => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: likeKey(videoId), exact: true }),
+        queryClient.cancelQueries({ queryKey: likedIdsKey, exact: true }),
+      ]);
+      const wasLiked = queryClient.getQueryData<Set<string>>(likedIdsKey)?.has(videoId);
       const previous = queryClient.getQueryData<LikeStatus>(likeKey(videoId));
+      queryClient.setQueryData<Set<string>>(likedIdsKey, (ids) => {
+        if (!ids) return ids;
+        const copy = new Set(ids);
+        copy.delete(videoId);
+        return copy;
+      });
       queryClient.setQueryData<LikeStatus>(likeKey(videoId), disliked ? 'DISLIKE' : 'INDIFFERENT');
-      return { previous };
+      return { previous, wasLiked };
     },
-    onError: (_error, { videoId }, context) => queryClient.setQueryData(likeKey(videoId), context?.previous),
+    onError: (_error, { videoId }, context) => {
+      if (context?.previous) queryClient.setQueryData(likeKey(videoId), context.previous);
+      else queryClient.resetQueries({ queryKey: likeKey(videoId), exact: true });
+      queryClient.setQueryData<Set<string>>(likedIdsKey, (ids) => {
+        if (!ids || context?.wasLiked == null) return ids;
+        const copy = new Set(ids);
+        if (context.wasLiked) copy.add(videoId);
+        else copy.delete(videoId);
+        return copy;
+      });
+    },
     onSettled: () => {
       // A disliked song leaves Liked Music if it was there.
+      void queryClient.invalidateQueries({ queryKey: likedIdsKey });
       void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'songs'] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', LIKED_MUSIC_PLAYLIST] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${LIKED_MUSIC_PLAYLIST}`] });
@@ -280,9 +359,18 @@ function markSaved(playlistId: string, saved: boolean) {
   );
 }
 
+export function useListSavePending(playlistId: string | undefined) {
+  return useIsMutating({
+    mutationKey: ['music', 'save-list'],
+    predicate: (mutation) => !!playlistId
+      && (mutation.state.variables as { playlistId?: string } | undefined)?.playlistId === playlistId,
+  }) > 0;
+}
+
 /** "Add to Library" on an album or playlist header. */
 export function useSetListSaved() {
   return useMutation({
+    mutationKey: ['music', 'save-list'],
     mutationFn: ({ playlistId, saved }: { playlistId: string; saved: boolean }) => setListSaved(playlistId, saved),
     onMutate: ({ playlistId, saved }) => markSaved(playlistId, saved),
     onError: (_error, { playlistId, saved }) => markSaved(playlistId, !saved),

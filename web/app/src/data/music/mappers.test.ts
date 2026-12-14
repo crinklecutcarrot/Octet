@@ -62,6 +62,18 @@ describe('album', () => {
     expect(album.playlistId).toMatch(/^OLAK/);
   });
 
+  it('keeps a grayed-out track with no parsed video ID in its original slot', () => {
+    const source = new YTMusic.Album(response('browse-album'));
+    const row = source.contents[0]!;
+    Object.assign(row, { id: undefined, item_type: 'unknown' });
+    const result = mapAlbum('MPREb_test', source, new Map([[1, 'unavailable:album:1']]));
+    expect(result.tracks[0]).toMatchObject({
+      videoId: 'unavailable:album:1', index: 1, unavailable: 'unreleased',
+    });
+    expect(result.tracks[0]!.title).not.toBe('');
+    expect(result.tracks[1]!.index).toBe(2);
+  });
+
   it('reads numbered tracks with durations', () => {
     expect(album.tracks.length).toBeGreaterThan(3);
     album.tracks.forEach((track, i) => {
@@ -74,6 +86,19 @@ describe('album', () => {
 });
 
 describe('playlist', () => {
+  it('only gives a playlist ownership when YouTube supplies its editable header', () => {
+    const page = new YTMusic.Playlist(response('browse-playlist'), actions);
+    expect(mapPlaylist('VLtest', page).owned).toBe(false);
+    const editable = {
+      type: 'MusicEditablePlaylistDetailHeader',
+      header: page.header,
+      playlist_id: 'test',
+    };
+    const owned = mapPlaylist('VLtest', { header: editable, items: page.items });
+    expect(owned.owned).toBe(true);
+    expect(owned.title).toBe(mapPlaylist('VLtest', page).title);
+  });
+
   it('reads the header and tracks with artists and artwork', () => {
     const page = new YTMusic.Playlist(response('browse-playlist'), actions);
     const playlist = mapPlaylist('VLtest', page);

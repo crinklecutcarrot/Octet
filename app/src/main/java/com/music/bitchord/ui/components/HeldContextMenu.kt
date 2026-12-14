@@ -28,7 +28,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.ui.components.backdrop.backdrops.SnapshotBackdrop
 import com.music.bitchord.ui.player.PlayerBackHandler
 import com.music.bitchord.ui.player.additiveChrome
 import com.music.bitchord.ui.utils.containSheetGestures
@@ -56,6 +60,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The menu a *held* item lifts into, in the shape Apple Music uses: the item
@@ -90,6 +96,8 @@ fun <T : Any> HeldContextMenu(
     /** Tapping the lifted item — open what it stands for. Null leaves it inert. */
     onPreviewClick: ((T) -> Unit)?,
     inPlayerSheet: Boolean = false,
+    /** Page song menus use a still to keep their translucent layers free of live blur artifacts. */
+    backdropStill: SnapshotBackdrop? = null,
     /** Optional controls-free rendering; all other origins keep their captured picture. */
     preview: (@Composable (T) -> Unit)? = null,
     actions: @Composable (T) -> Unit,
@@ -117,9 +125,13 @@ fun <T : Any> HeldContextMenu(
     val reduceMotion = appReduceAnimation || systemAnimationsOff
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
 
+    val still = backdropStill?.takeIf { !reduceDynamicBlur && isGlassSupported() }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(open) {
         if (open) {
+            if (progress.value == 0f && still != null) {
+                withTimeoutOrNull(120L) { snapshotFlow { still.hasStill }.first { it } }
+            }
             progress.animateTo(
                 1f,
                 if (reduceMotion) {
@@ -183,35 +195,51 @@ fun <T : Any> HeldContextMenu(
             // The page, pushed back. One alpha fades the whole of it rather
             // than a blur radius being animated per frame.
             val backdropAlpha = { progress.value.coerceIn(0f, 1f) }
-            Spacer(
-                Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (reduceDynamicBlur) {
-                            Modifier
-                        } else {
-                            Modifier.optimizedHazeEffect(
+            val dismissBackdrop = Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = open,
+                onClick = onDismiss,
+            )
+            if (still != null) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .graphicsLayer { alpha = backdropAlpha() }
+                        .then(dismissBackdrop),
+                ) {
+                    still.image?.let { image ->
+                        Image(
+                            bitmap = image,
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.matchParentSize().blur(32.dp, BlurredEdgeTreatment.Rectangle),
+                        )
+                    }
+                    Spacer(Modifier.matchParentSize().background(scrimColor))
+                }
+            } else {
+                Spacer(
+                    Modifier.fillMaxSize()
+                        .then(
+                            if (reduceDynamicBlur) Modifier
+                            else Modifier.optimizedHazeEffect(
                                 state = hazeState,
                                 style = HazeMaterials.ultraThin(MaterialTheme.colorScheme.background),
-                            ) {
-                                alpha = backdropAlpha()
-                            }
-                        },
-                    )
-                    .graphicsLayer { alpha = backdropAlpha() }
-                    .background(scrimColor)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = open,
-                        onClick = onDismiss,
-                    ),
-            )
+                            ) { alpha = backdropAlpha() },
+                        )
+                        .graphicsLayer { alpha = backdropAlpha() }
+                        .background(scrimColor)
+                        .then(dismissBackdrop),
+                )
+            }
             // The held item, on its plate. Sized by the layout below to the
             // item's own bounds plus the plate's margin.
             Box(
                 Modifier
-                    .then(if (reduceMotion) Modifier else Modifier.shadow(20.dp, cardShape, clip = false))
+                    .then(
+                        if (!reduceMotion && backdropStill == null) Modifier.shadow(20.dp, cardShape, clip = false)
+                        else Modifier,
+                    )
                     .pointerInput(Unit) {}
                     .clip(cardShape)
                     .background(plate)
@@ -243,7 +271,7 @@ fun <T : Any> HeldContextMenu(
                     .pointerInput(Unit) {}
                     // The same frosted plate the held item sits on, so the
                     // item and its menu read as one thing lifted off the page.
-                    .iosMenuPanel(fillOverride = plate, rimOverride = hairline)
+                    .iosMenuPanel(fillOverride = plate, rimOverride = hairline, castsShadow = backdropStill == null)
                     .padding(vertical = 8.dp),
             ) {
                 // Added onto the plate, on a dark one only: see [IosMenuPopover].
@@ -337,7 +365,7 @@ fun <T : Any> HeldContextMenu(
                     translationX = lerp(fromDx, 0f, p)
                     translationY = lerp(fromDy, 0f, p)
                     // Quick, because it starts over the very item it copies:
-                    // only the plate and shadow arriving are new.
+                    // only the plate arriving is new.
                     alpha = (p * 3f).coerceIn(0f, 1f)
                 }
             }

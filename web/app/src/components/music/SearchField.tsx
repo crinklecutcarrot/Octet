@@ -6,6 +6,7 @@ import type { MusicItem } from '@/data/music/types';
 import { Artwork } from './Artwork';
 import { hrefFor } from './links';
 import { playTrack, toTrack } from './play';
+import { LikedMark } from './FavoriteButton';
 import { TrackMenu } from './TrackMenu';
 
 type Option = { kind: 'query'; text: string; typed: string; rest: string } | { kind: 'item'; item: MusicItem };
@@ -131,6 +132,7 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
               role="option"
               aria-selected={i === active}
               className={option.kind === 'query' ? hint : `${lockup} ${playable ? lockupMenuCols : lockupCols}`}
+              data-track-context={playable || undefined}
               data-active={i === active || undefined}
               onMouseDown={(e) => e.preventDefault()}
               onMouseEnter={() => setActive(i)}
@@ -158,11 +160,14 @@ export function SearchField({ initial, onSearch }: { initial: string; onSearch: 
                     <span className="mt-px truncate type-callout text-secondary group-data-active/option:text-white">{option.item.subtitle || kindLabel(option.item.kind)}</span>
                   </div>
                   {playable && item && (
-                    <TrackMenu
-                      track={toTrack(item)}
-                      onOpenChange={onMenuOpenChange}
-                      className="grid size-7 place-items-center rounded-full text-secondary opacity-0 transition-opacity duration-100 ease-in group-hover/option:opacity-100 group-data-active/option:text-white focus-visible:opacity-100 hover:bg-quinary group-data-active/option:hover:bg-white/20 data-open:opacity-100"
-                    />
+                    <div className="flex items-center gap-1">
+                      <LikedMark videoId={item.id} />
+                      <TrackMenu
+                        track={toTrack(item)}
+                        onOpenChange={onMenuOpenChange}
+                        className="grid size-7 place-items-center rounded-full text-secondary opacity-0 transition-opacity duration-100 ease-in group-hover/option:opacity-100 group-data-active/option:text-white focus-visible:opacity-100 hover:bg-quinary group-data-active/option:hover:bg-white/20 data-open:opacity-100"
+                      />
+                    </div>
                   )}
                 </>
               )}

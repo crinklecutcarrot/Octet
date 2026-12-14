@@ -35,6 +35,7 @@
     <string name="increase_lyrics_offset">Increase lyrics offset</string>
     <string name="instrumental">Nhạc không lời</string>
     <string name="like">Thích</string>
+    <string name="song_is_liked">Đã thích</string>
     <string name="listen_together">Listen together</string>
     <string name="listen_together_away">Away — their slot is held</string>
     <string name="listen_together_host">Host</string>

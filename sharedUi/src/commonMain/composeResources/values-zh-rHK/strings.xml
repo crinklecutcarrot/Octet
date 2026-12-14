@@ -35,6 +35,7 @@
     <string name="increase_lyrics_offset">Increase lyrics offset</string>
     <string name="instrumental">純音樂</string>
     <string name="like">喜歡</string>
+    <string name="song_is_liked">已讚好</string>
     <string name="listen_together">一起聽</string>
     <string name="listen_together_away">暫離 — 位置為其保留</string>
     <string name="listen_together_host">主持人</string>

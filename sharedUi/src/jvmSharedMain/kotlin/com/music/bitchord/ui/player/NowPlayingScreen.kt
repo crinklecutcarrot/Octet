@@ -4269,6 +4269,7 @@ fun NowPlayingScreen(
                                         onClick = onToggleLike,
                                         active = liked,
                                         haptic = if (liked) Haptic.ToggleOff else Haptic.ToggleOn,
+                                        countLabel = rememberSongLikeCount(song),
                                     )
                                     Spacer(Modifier.width(8.dp))
                                 }

@@ -35,6 +35,7 @@
     <string name="increase_lyrics_offset">Increase lyrics offset</string>
     <string name="instrumental">インストゥルメンタル</string>
     <string name="like">高評価</string>
+    <string name="song_is_liked">高評価済み</string>
     <string name="listen_together">一緒に聴く</string>
     <string name="listen_together_away">離席中 — 枠は確保されています</string>
     <string name="listen_together_host">ホスト</string>

@@ -179,6 +179,8 @@ fun FrostedTopBar(
      * Root tabs have no back button there for it to collide with.
      */
     accessory: (@Composable () -> Unit)? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
+    showCenteredTitle: Boolean = false,
     actions: @Composable () -> Unit = {},
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -285,6 +287,17 @@ fun FrostedTopBar(
                 }
             }
              */
+            if (showCenteredTitle) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 112.dp),
+                )
+            }
             // On a pushed page the back affordance is always visible, since
             // there is no large in-list header to fall back on.
             if (onBack != null) {
@@ -312,15 +325,13 @@ fun FrostedTopBar(
                     }
                 }
             }
-            // No wordmark at the leading end: the root tabs carry it above
-            // their large heading instead (LargePageTitle in :sharedUi).
-            // The accessory takes everything from the leading gutter up to the
-            // actions, which keep their own width at the trailing end.
+            // Leading content and the search accessory share the space
+            // before the trailing actions, which keep their own width.
             val edge = if (useFloatingChrome) BAR_GUTTER else 4.dp
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .then(if (accessory != null) Modifier.fillMaxWidth().padding(start = edge) else Modifier)
+                    .then(if (accessory != null || leadingContent != null) Modifier.fillMaxWidth().padding(start = edge) else Modifier)
                     // The page's gutter (the navbar keeps Apple's wider one);
                     // the pill's inset below is internal padding around the
                     // icons, not extra margin.
@@ -331,6 +342,9 @@ fun FrostedTopBar(
                     Box(Modifier.weight(1f)) {
                         AccessoryPill(content = accessory)
                     }
+                    Spacer(Modifier.width(ACCESSORY_GAP))
+                } else if (leadingContent != null) {
+                    Box(Modifier.weight(1f)) { leadingContent() }
                     Spacer(Modifier.width(ACCESSORY_GAP))
                 }
                 if (useFloatingChrome) {

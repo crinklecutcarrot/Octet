@@ -112,15 +112,17 @@ fun LibraryScreen(
      */
     links: List<LibraryLink>,
     /**
-     * The "On device" shelf under that list: the releases kept on this device
+     * The "On device" shelf contains the releases kept on this device
      * whole. Left off the page entirely while there are none.
      */
     deviceItems: List<ShelfItem>,
     /** The big "Library" heading; the desktop's pages carry none. */
     showTitle: Boolean = true,
+    songsShelf: (@Composable () -> Unit)? = null,
 ) {
     val pinnedPlaylists by AppUi.host.pinnedPlaylists.collectAsStateWithLifecycle()
     val onDevice = stringResource(Res.string.on_device)
+    val (bottomLinks, primaryLinks) = links.partition { it.atBottom }
     PullToRefresh(
         refreshing = refreshing,
         onRefresh = onRefresh,
@@ -143,8 +145,8 @@ fun LibraryScreen(
                 }
             }
             item(key = "replay") { replay() }
-            if (links.isNotEmpty()) {
-                item(key = "links") { LibraryLinkList(links = links, onClick = onShelfItemClick) }
+            if (primaryLinks.isNotEmpty()) {
+                item(key = "links") { LibraryLinkList(links = primaryLinks, onClick = onShelfItemClick) }
             }
             if (deviceItems.isNotEmpty()) {
                 item(key = "shelf:$onDevice") {
@@ -176,14 +178,13 @@ fun LibraryScreen(
                         onAction = onSignIn,
                     )
                 }
-                return@LazyColumn
-            }
-            when (state) {
+            } else when (state) {
                 is UiState.Loading -> librarySkeleton()
                 is UiState.Error -> item {
                     MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
                 }
                 is UiState.Success -> {
+                    if (songsShelf != null) item(key = "library-songs") { songsShelf() }
                     // A fresh account has no Playlists shelf at all, and that
                     // is exactly the account most in need of the button that
                     // makes one — so the row is drawn either way, empty but
@@ -227,13 +228,21 @@ fun LibraryScreen(
                     }
                 }
             }
+            if (bottomLinks.isNotEmpty()) {
+                item(key = "bottom-links") { LibraryLinkList(links = bottomLinks, onClick = onShelfItemClick) }
+            }
         }
     }
 }
 
 /** One of the Library's folder rows: the page [item] opens, behind [icon]. */
 /** [logo], when set, is drawn in place of [icon] — a service's own mark. */
-data class LibraryLink(val item: ShelfItem, val icon: ImageVector, val logo: DrawableResource? = null)
+data class LibraryLink(
+    val item: ShelfItem,
+    val icon: ImageVector,
+    val logo: DrawableResource? = null,
+    val atBottom: Boolean = false,
+)
 
 /**
  * The folders as a plain list — icon, name, chevron, hairlines between — the

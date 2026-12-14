@@ -37,6 +37,7 @@
     <string name="increase_lyrics_offset">가사 오프셋 늘리기</string>
     <string name="instrumental">반주</string>
     <string name="like">좋아요</string>
+    <string name="song_is_liked">좋아요 표시됨</string>
     <string name="listen_together">함께 듣기</string>
     <string name="listen_together_away">자리 비움 — 자리는 유지됩니다</string>
     <string name="listen_together_host">호스트</string>

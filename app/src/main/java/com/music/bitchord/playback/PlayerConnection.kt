@@ -275,6 +275,7 @@ fun Song.toSongBundle(): Bundle = bundleOf(
     "isExplicit" to (isExplicit ?: false),
     "queueTier" to queueTier.name,
     "queueEntryId" to queueEntryId,
+    "keepInQueue" to keepInQueue,
     // `bundleOf` has no overload for a list of strings, so the two halves of
     // the credits go in afterwards.
 ).apply {
@@ -310,6 +311,7 @@ fun songFromBundle(b: Bundle): Song {
         isExplicit = if (b.containsKey("isExplicit")) b.getBoolean("isExplicit") else null,
         queueTier = queueTier,
         queueEntryId = b.getString("queueEntryId"),
+        keepInQueue = b.getBoolean("keepInQueue"),
     )
 }
 
@@ -587,6 +589,7 @@ fun MediaItem.toSong() = Song(
     sourceHiRes = mediaMetadata.extras?.getBoolean(EXTRA_SOURCE_HI_RES) == true,
     queueTier = this.queueTier,
     queueEntryId = this.queueEntryId,
+    keepInQueue = this.keepInQueue,
     radioName = mediaMetadata.extras?.getString(EXTRA_RADIO_NAME),
     playbackSource = mediaMetadata.extras?.getString(EXTRA_PLAYBACK_SOURCE),
     playbackSourceType = mediaMetadata.extras?.getString(EXTRA_PLAYBACK_SOURCE_TYPE)
@@ -626,6 +629,11 @@ val MediaItem.queueEntryId: String?
 
 /** Public metadata keys for queue categorization and immutable queue entry identity. */
 const val EXTRA_QUEUE_TIER = "bitchord.queueTier"
+private const val EXTRA_KEEP_IN_QUEUE = "bitchord.keepInQueue"
+
+internal val MediaItem.keepInQueue: Boolean
+    get() = mediaMetadata.extras?.getBoolean(EXTRA_KEEP_IN_QUEUE) == true
+
 const val EXTRA_QUEUE_ENTRY_ID = "bitchord.queueEntryId"
 const val EXTRA_CANONICAL_INDEX = "bitchord.canonicalIndex"
 const val EXTRA_QUEUE_REFRESH_REVISION = "bitchord.queueRefresh.revision"
@@ -887,6 +895,7 @@ fun Song.toMediaItem(): MediaItem {
                         bundleOf(
                             EXTRA_QUEUE_TIER to queueTier.name,
                             EXTRA_QUEUE_ENTRY_ID to queueEntryId,
+                            EXTRA_KEEP_IN_QUEUE to keepInQueue,
                             EXTRA_FROM_AUTOPLAY to fromAutoplay,
                             EXTRA_RADIO_NAME to radioName,
                             EXTRA_PLAYBACK_SOURCE to playbackSource,

@@ -1,5 +1,5 @@
 import { StarFilledIcon, StarIcon } from '@/components/icons/Transport';
-import { useLikeStatus, useSetLiked, useSignedIn } from '@/data/music/queries';
+import { useLikedTrack, useLikeStatus, useSetLiked, useSignedIn } from '@/data/music/queries';
 
 interface FavoriteButtonProps {
   videoId: string | null;
@@ -32,4 +32,13 @@ export function FavoriteButton({ videoId, className, size = 18 }: FavoriteButton
       {liked ? <StarFilledIcon size={size} /> : <StarIcon size={size} />}
     </button>
   );
+}
+
+export function LikedMark({ videoId }: { videoId: string | null }) {
+  const liked = useLikedTrack(videoId);
+  return liked ? (
+    <span title="Liked" aria-label="Liked" role="img" className="inline-flex shrink-0 text-secondary">
+      <StarFilledIcon size={14} />
+    </span>
+  ) : null;
 }

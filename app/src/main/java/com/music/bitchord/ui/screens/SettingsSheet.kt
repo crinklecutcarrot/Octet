@@ -224,6 +224,7 @@ fun SettingsScreen(
      * search field.
      */
     section: SettingsCategory? = null,
+    devicePairing: @Composable () -> Unit = {},
     /** Opens one category as a page of its own. */
     onOpenSection: (SettingsCategory) -> Unit = {},
     /** Opens a choice with more options than its row can show, as a page. */
@@ -669,6 +670,8 @@ fun SettingsScreen(
                 )
             }
         }
+
+        if (section == SettingsCategory.DEVICE_PAIRING) devicePairing()
 
         if (shows(SettingsCategory.PLAYBACK)) SearchableSettingsGroup(
             search,
@@ -2252,7 +2255,7 @@ private fun DownloadQuality.localizedLabel(): String = stringResource(
 )
 
 @Composable
-private fun ThemeMode.localizedLabel(): String = stringResource(
+internal fun ThemeMode.localizedLabel(): String = stringResource(
     when (this) {
         ThemeMode.SYSTEM -> R.string.system
         ThemeMode.LIGHT -> R.string.light
@@ -3056,6 +3059,7 @@ internal fun SegmentedControl(
  */
 enum class SettingsCategory(@param:StringRes val title: Int) {
     DOWNLOADS(R.string.downloads),
+    DEVICE_PAIRING(R.string.device_pairing),
     PLAYBACK(R.string.playback),
     CONTENT_PREFERENCES(R.string.content_preferences),
     APPEARANCE(R.string.appearance),
@@ -3070,6 +3074,7 @@ enum class SettingsCategory(@param:StringRes val title: Int) {
     val icon: ImageVector
         get() = when (this) {
             DOWNLOADS -> SfIcons.Download
+            DEVICE_PAIRING -> SfIcons.Language
             PLAYBACK -> SfIcons.PlayCircle
             CONTENT_PREFERENCES -> SfIcons.Video
             APPEARANCE -> SfIcons.Appearance

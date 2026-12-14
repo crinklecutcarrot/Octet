@@ -214,8 +214,11 @@ private fun SongInfoRow(label: String, value: String?) {
 }
 
 @Composable
-private fun SongInfoCreditRow(role: String, names: String) {
-    val onSurface = MaterialTheme.colorScheme.onSurface
+internal fun SongInfoCreditRow(
+    role: String,
+    names: String?,
+    color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
+) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -224,13 +227,13 @@ private fun SongInfoCreditRow(role: String, names: String) {
         Text(
             text = role,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
-            color = onSurface.copy(alpha = 0.6f),
+            color = color.copy(alpha = 0.6f),
         )
-        Text(
+        if (names != null) Text(
             text = names,
             modifier = Modifier.padding(top = 2.dp),
             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-            color = onSurface,
+            color = color,
         )
     }
 }

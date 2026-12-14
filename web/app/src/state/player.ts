@@ -1,6 +1,10 @@
+import { interruptDesktopListening, sampleDesktopListening } from '@/playback/desktopListening';
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { create } from 'zustand';
-import type { Track } from '@/data/music/types';
+import type { LibraryShuffleTarget, Track } from '@/data/music/types';
+import { identityOf, ytAuthSnapshot } from '@/extension/useYtAuth';
+import { appendLibraryEntries, orderedLibraryPage, shuffledLibraryPage, type LibraryPage } from '@/playback/queue/libraryQueue';
+import { toast } from '@/state/toast';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
@@ -101,7 +105,8 @@ interface PlayerState extends Settings {
   mixing: boolean;
 
   /** Plays [tracks] as the context (an album, a playlist), from [startIndex]. */
-  playTracks: (tracks: Track[], startIndex: number, source: QueueSource) => void;
+  libraryHasMore: boolean;
+  playTracks: (tracks: Track[], startIndex: number, source: QueueSource, library?: LibraryPlayback) => void;
   /** Plays one song on its own (search, home); AutoPlay carries on after it. */
   playTrack: (track: Track, source: QueueSource) => void;
   /**
@@ -656,6 +661,146 @@ let partyHooks: PartyHooks | null = null;
 export function setPartyHooks(hooks: PartyHooks | null): void {
   partyHooks = hooks;
 }
+interface LibraryPlayback {
+  target?: LibraryShuffleTarget;
+  next: LibraryPage['next'];
+  shuffled: boolean;
+  serverShuffled: boolean;
+}
+
+interface ActiveLibrary extends LibraryPlayback {
+  source: QueueSource;
+  identity: string;
+  seen: Set<string>;
+  pending?: Promise<void>;
+}
+
+let activeLibrary: ActiveLibrary | null = null;
+let libraryRequest = 0;
+
+function libraryFor(queue: readonly QueueEntry[]): ActiveLibrary | null {
+  return activeLibrary && activeLibrary.identity === identityOf(ytAuthSnapshot())
+    && queue.some((entry) => entry.source === activeLibrary?.source && entry.tier === 'context')
+    ? activeLibrary : null;
+}
+
+function setLibraryPlayback(library: ActiveLibrary | null) {
+  libraryRequest++;
+  activeLibrary = library;
+  usePlayer.setState({ libraryHasMore: !!library?.next });
+}
+
+const librarySource = (): QueueSource => ({ title: 'Songs', type: 'library', id: 'songs' });
+
+export async function playLibrarySongs(
+  page: LibraryPage,
+  target: LibraryShuffleTarget | undefined,
+  selected: Track | undefined,
+  shuffle: boolean,
+): Promise<void> {
+  const request = ++libraryRequest;
+  const token = loadToken;
+  const identity = identityOf(ytAuthSnapshot());
+  const current = () => request === libraryRequest && token === loadToken && identity === identityOf(ytAuthSnapshot());
+  const batch = shuffle ? await shuffledLibraryPage(target, musicOnlyActive(), current) : { page, serverShuffled: false };
+  if (!current()) return;
+  const tracks = batch.page.data;
+  if (!tracks.length) throw new Error('No songs in the library queue');
+  const queue = shuffle && selected
+    ? [selected, ...tracks.filter((track) => track.videoId !== selected.videoId)]
+    : tracks;
+  const index = selected
+    ? Math.max(0, queue.findIndex((track) => track.videoId === selected.videoId))
+    : batch.serverShuffled ? 0 : Math.floor(Math.random() * queue.length);
+  usePlayer.getState().playTracks(queue, index, librarySource(), {
+    target, next: batch.page.next, shuffled: shuffle, serverShuffled: batch.serverShuffled,
+  });
+}
+
+/** Keep the current track and manual queue while switching the source of upcoming library tracks. */
+async function switchLibraryShuffle(library: ActiveLibrary, shuffle: boolean) {
+  const before = usePlayer.getState();
+  const entry = before.queue[before.index];
+  if (!entry) return;
+  const request = ++libraryRequest;
+  const current = () => {
+    const state = usePlayer.getState();
+    return request === libraryRequest && libraryFor(state.queue) === library
+      && state.queue[state.index]?.entryId === entry.entryId;
+  };
+  const anchor = before.queue.slice(0, before.index + 1).findLast((item) => item.source === library.source) ?? entry;
+  const ids = new Set([anchor.track.videoId, ...(anchor.aliasVideoIds ?? [])]);
+  try {
+    if (!shuffle && ids.size === 1) {
+      const { otherVersionOf } = await import('@/playback/versionSwitch');
+      const counterpart = await otherVersionOf(anchor.track).catch(() => null);
+      if (counterpart) ids.add(counterpart.track.videoId);
+      if (!current()) return;
+    }
+    const batch = shuffle
+      ? await shuffledLibraryPage(library.target, musicOnlyActive(), current)
+      : { page: await orderedLibraryPage(ids, current), serverShuffled: false };
+    if (!current()) return;
+    const { queue, index } = usePlayer.getState();
+    const user = queue.slice(index + 1).filter((item) => item.tier === 'user');
+    const head = [...queue.slice(0, index + 1), ...user];
+    const seen = new Set(ids);
+    if (shuffle) {
+      for (const item of queue.slice(0, index)) {
+        if (item.source === library.source) {
+          seen.add(item.track.videoId);
+          for (const alias of item.aliasVideoIds ?? []) seen.add(alias);
+        }
+      }
+    }
+    const incoming = appendLibraryEntries([], batch.page.data, library.source, seen);
+    const context = shuffle && !batch.serverShuffled
+      ? shuffledUpcomingOrder(incoming.map((item) => item.tier)).map((at) => incoming[at]!)
+      : incoming;
+    cancelCrossfade();
+    canonical = null;
+    setLibraryPlayback({
+      source: library.source,
+      identity: library.identity,
+      target: library.target,
+      next: batch.page.next,
+      shuffled: shuffle,
+      serverShuffled: batch.serverShuffled,
+      seen,
+    });
+    usePlayer.setState({ queue: [...head, ...context], shuffle });
+    saveSettings(usePlayer.getState());
+    void fillLibraryQueue();
+    intent();
+  } catch {
+    if (current()) toast('Couldn’t change library shuffle. Try again.');
+  }
+}
+
+/** Fetch only as the active queue approaches the end of its loaded library tracks. */
+function fillLibraryQueue(force = false): Promise<void> {
+  const { queue, index } = usePlayer.getState();
+  const library = libraryFor(queue);
+  if (!library?.next || (!force && queue.length - index > 8)) return Promise.resolve();
+  if (library.pending) return library.pending;
+  const next = library.next;
+  library.pending = (async () => {
+    try {
+      const page = await next();
+      const current = usePlayer.getState();
+      if (libraryFor(current.queue) !== library) return;
+      const queue = appendLibraryEntries(current.queue, page.data, library.source, library.seen);
+      library.next = page.next;
+      usePlayer.setState({ queue, libraryHasMore: !!page.next });
+    } catch {
+      if (force && libraryFor(usePlayer.getState().queue) === library) toast('Couldn’t load more songs. Try Next again.');
+    } finally {
+      library.pending = undefined;
+    }
+  })();
+  return library.pending;
+}
+
 const intent = () => partyHooks?.onIntent();
 const inParty = () => !!partyHooks?.inParty();
 
@@ -672,6 +817,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   index: -1,
   nowPlaying: null,
   status: 'idle',
+  libraryHasMore: false,
   error: null,
   deck: 0,
   prevPulse: 0,
@@ -679,11 +825,22 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   automixState: null,
   mixing: false,
 
-  playTracks(tracks, startIndex, source) {
+  playTracks(tracks, startIndex, source, library) {
     if (!tracks.length) return;
-    const { queue, index, shuffle } = get();
+    const { queue, index } = get();
+    const shuffle = library?.shuffled ?? get().shuffle;
+    setLibraryPlayback(library ? {
+      ...library,
+      source,
+      identity: identityOf(ytAuthSnapshot()),
+      seen: new Set(tracks.map((track) => track.videoId)),
+    } : null);
+    if (library) {
+      set({ shuffle });
+      saveSettings(get());
+    }
     const built = buildContextQueue(queue, index, tracks, startIndex, source);
-    if (shuffle) {
+    if (shuffle && !library?.serverShuffled) {
       canonical = positions(built.timeline);
       set({ queue: shuffledStartingOrder(built.timeline, built.startIndex) });
       void startAt(0);
@@ -696,6 +853,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   playTrack(track, source) {
+    setLibraryPlayback(null);
     const { queue, index } = get();
     canonical = null;
     set({ queue: buildOneOffQueue(queue, index, track, source) });
@@ -704,6 +862,7 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   async startRadio(track) {
+    setLibraryPlayback(null);
     const source: QueueSource = { title: `${track.title} Radio`, type: 'radio', id: `RDAMVM${track.videoId}` };
     const before = get();
     const alreadyPlaying = before.queue[before.index]?.track.videoId === track.videoId;
@@ -767,6 +926,16 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   jumpTo(target) {
     const { queue, index } = get();
     if (target === index) return;
+    const retained = queue[target];
+    if (target < index && retained?.keepInQueue) {
+      const reordered = [...queue];
+      reordered.splice(target, 1);
+      reordered.splice(index, 0, retained);
+      set({ queue: reordered });
+      void startAt(index);
+      intent();
+      return;
+    }
     const jumped = applyJump(queue, index, target);
     if (!jumped) return;
     set({ queue: jumped.timeline });
@@ -865,6 +1034,11 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
 
   toggleShuffle() {
     const { queue, index, shuffle } = get();
+    const library = libraryFor(queue);
+    if (library) {
+      void switchLibraryShuffle(library, !shuffle);
+      return;
+    }
     const head = queue.slice(0, index + 1);
     const upcoming = queue.slice(index + 1);
     if (!shuffle) {
@@ -976,7 +1150,7 @@ function positions(queue: readonly QueueEntry[]): Map<string, number> {
 function insertUser(tracks: Track[], source: QueueSource | null, isNext: boolean) {
   if (!tracks.length) return;
   const { queue, index } = usePlayer.getState();
-  const entries = tracks.map((t) => asEntry(t, 'user', source));
+  const entries = tracks.map((t) => ({ ...asEntry(t, 'user', source), keepInQueue: isNext && !partyHooks?.inParty() }));
   if (index < 0) {
     usePlayer.setState({ queue: entries });
     void startAt(0);
@@ -1060,17 +1234,28 @@ function planNext(auto: boolean): NextPlan | null {
   const { queue, index, repeat } = usePlayer.getState();
   if (auto && repeat === 'one') return { kind: 'repeat-one' };
   if (index + 1 < queue.length) return { kind: 'index', queue, index: index + 1 };
+  if (libraryFor(queue)?.next) return null;
   if (repeat !== 'off' && queue.length) {
-    // Round again: the hand-queued tracks have had their turn; the context repeats.
-    const tiers = queue.map((e) => e.tier);
-    const played = new Set(playedUserQueueIndices(tiers, index));
-    const kept = queue.filter((e, i) => !played.has(i) && (e.tier !== 'user' || i > index));
+    // Repeat the context and retained Play Next tracks.
+    const kept = queue.filter((e, i) => e.keepInQueue || e.tier !== 'user' || i > index);
     return kept.length ? { kind: 'index', queue: kept, index: 0 } : null;
   }
   return null;
 }
 
 async function advance(auto: boolean, autoplay = true): Promise<void> {
+  let state = usePlayer.getState();
+  const library = libraryFor(state.queue);
+  if (library?.next && state.index + 1 >= state.queue.length && (!auto || state.repeat !== 'one')) {
+    const token = loadToken;
+    do {
+      const next: LibraryPage['next'] = library.next;
+      await fillLibraryQueue(true);
+      if (loadToken !== token || libraryFor(usePlayer.getState().queue) !== library) return;
+      state = usePlayer.getState();
+      if (library.next === next || !library.next) break;
+    } while (state.index + 1 >= state.queue.length);
+  }
   let plan = planNext(auto);
   if (!plan && usePlayer.getState().autoplay) {
     await refillAutoplay(true);
@@ -1097,14 +1282,14 @@ async function advance(auto: boolean, autoplay = true): Promise<void> {
 /** Once a track is under way: prune hand-queued tracks already played, and top up AutoPlay. */
 function afterTrackStarted() {
   const { queue, index } = usePlayer.getState();
-  const played = new Set(playedUserQueueIndices(queue.map((e) => e.tier), index));
+  const played = new Set(playedUserQueueIndices(queue.map((e) => e.tier), index, (i) => queue[i]?.keepInQueue === true));
   if (played.size) {
     usePlayer.setState({
       queue: queue.filter((_, i) => !played.has(i)),
       index: index - [...played].filter((i) => i < index).length,
     });
   }
-  void refillAutoplay();
+  void fillLibraryQueue().then(() => refillAutoplay());
   warmNextAddonSearch();
 }
 
@@ -1140,13 +1325,14 @@ const exhaustedSeeds = new Set<string>();
  */
 function refillAutoplay(force = false, anySeed = false): Promise<void> {
   const { autoplay, repeat, queue, index } = usePlayer.getState();
-  if (!autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
+  if (!autoplay || repeat !== 'off' || index < 0 || libraryFor(queue)?.next) return Promise.resolve();
   // A party's AutoPlay goes through the server (party/partySync.ts), never straight onto this queue.
   if (partyHooks?.inParty()) return Promise.resolve();
   const needed = MAX_QUEUED_AUTOPLAY - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
   if (needed <= 0) return Promise.resolve();
   // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
-  const playing = queue[index]?.track;
+  const playingEntry = queue[index];
+  const playing = playingEntry?.track;
   // An addon's row (src:…) has no YouTube radio: the latest YouTube track before it seeds instead.
   const seedable = (id: string) => !exhaustedSeeds.has(id) && !id.startsWith('src:');
   let seed = playing;
@@ -1177,7 +1363,7 @@ function refillAutoplay(force = false, anySeed = false): Promise<void> {
       }
       const source: QueueSource = { title: `${seed.title} Radio`, type: 'radio', id: `RDAMVM${seed.videoId}` };
       // Still on the same track? One that moved on gets its own top-up.
-      if (current.queue[current.index]?.track.videoId !== playing.videoId || !current.autoplay) {
+      if (current.queue[current.index]?.entryId !== playingEntry?.entryId || !current.autoplay || libraryFor(current.queue)?.next) {
         autoplaySeed = null;
         return;
       }
@@ -1633,6 +1819,7 @@ function bindElement(deck: Deck, n: number) {
   element.addEventListener('waiting', () => set('buffering'));
   element.addEventListener('ended', () => {
     if (!inFront() || holding) return;
+    interruptDesktopListening(true);
     endedListeners.forEach((listener) => listener());
     // The sleep timer's "After this song": the next one is loaded, paused.
     if (stopAfterTrack) {
@@ -1654,8 +1841,16 @@ function bindElement(deck: Deck, n: number) {
   });
   element.addEventListener('timeupdate', () => {
     if (!inFront()) return;
+    const state = usePlayer.getState();
+    const track = state.queue[state.index]?.track;
+    if (track && state.status === 'playing' && !element.paused && !element.seeking && !holding) {
+      sampleDesktopListening(track, element.currentTime);
+    }
     maybeCrossfade();
     ensureAutoplay();
+  });
+  element.addEventListener('seeking', () => {
+    if (inFront()) interruptDesktopListening();
   });
   for (const event of ['durationchange', 'ratechange', 'seeked'] as const) {
     element.addEventListener(event, () => {
@@ -1669,6 +1864,12 @@ function bindElement(deck: Deck, n: number) {
     if (inFront() && 'mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
   });
 }
+
+usePlayer.subscribe((state, previous) => {
+  if (state.queue[state.index]?.track.videoId !== previous.queue[previous.index]?.track.videoId) interruptDesktopListening(true);
+  else if (previous.status === 'playing' && state.status !== 'playing') interruptDesktopListening();
+});
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => interruptDesktopListening());
 
 // ---- Media Session (prompt §5.2 step 6) ---------------------------------------------
 

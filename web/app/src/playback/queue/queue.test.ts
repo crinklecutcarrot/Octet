@@ -157,6 +157,7 @@ describe('QueueTimeline', () => {
 
   it('prunes played hand-queued rows once back in the context', () => {
     expect(playedUserQueueIndices(['context', 'user', 'context'], 2)).toEqual([1]);
+    expect(playedUserQueueIndices(['context', 'user', 'user', 'context'], 3, (i) => i === 2)).toEqual([1]);
     expect(playedUserQueueIndices(['context', 'user', 'context'], 1)).toEqual([]);
   });
 

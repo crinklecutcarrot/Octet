@@ -705,6 +705,14 @@ object Innertube {
             put("isAudioOnly", true)
         }
 
+    suspend fun nextPlaylistContinuation(token: String): JsonObject = postMusic(
+        endpoint = "next",
+        query = mapOf("ctoken" to token, "continuation" to token, "type" to "next"),
+    ) {
+        put("continuation", token)
+        put("isAudioOnly", true)
+    }
+
     /** Timed caption transcript used as a last-resort lyrics source. */
     suspend fun transcript(videoId: String): JsonObject = postMusic("get_transcript") {
         // get_transcript expects a tiny protobuf: field 1, length, video id.

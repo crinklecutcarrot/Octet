@@ -1,10 +1,20 @@
 package com.music.bitchord.data
 
+import com.music.bitchord.data.model.Song
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.serialization.json.Json
 
 class SongCreditsParserTest {
+    @Test
+    fun rejectsCreditsCreditingAnUnrelatedPerformer() {
+        val song = Song("abcdefghijk", "Kimbal", "Good Tiger", null)
+        assertFalse(SongInfoRepository.performersMatch(song, listOf(SongCredit("Performed by", listOf("ERRA")))))
+        assertTrue(SongInfoRepository.performersMatch(song, listOf(SongCredit("Performed by", listOf("Good Tiger")))))
+    }
+
     @Test
     fun parsesCreditsFromResponsiveListItems() {
         val page = Json.parseToJsonElement(

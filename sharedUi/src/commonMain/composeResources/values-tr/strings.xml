@@ -35,6 +35,7 @@
     <string name="increase_lyrics_offset">Increase lyrics offset</string>
     <string name="instrumental">Enstrümantal</string>
     <string name="like">Beğen</string>
+    <string name="song_is_liked">Beğenildi</string>
     <string name="listen_together">Birlikte dinle</string>
     <string name="listen_together_away">Uzakta — yeri tutuluyor</string>
     <string name="listen_together_host">Kurucu</string>

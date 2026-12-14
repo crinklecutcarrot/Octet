@@ -220,6 +220,7 @@ fun GlassNavBar(
         // way the plain bar's do, so a per-tab horizontal padding would only
         // inset the ripple.
         sizes = FloatingTabBarDefaults.sizes(
+            componentSpacing = MINI_PLAYER_BAR_GAP,
             tabBarContentPadding = PaddingValues(PILL_INSET),
             tabExpandedContentPadding = PaddingValues(vertical = TAB_VERTICAL_PADDING),
             // Collapsed, Apple's row is narrower and more spaced: 48pt circles

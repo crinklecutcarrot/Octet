@@ -44,7 +44,25 @@ export interface ThumbarState {
   repeat: 'off' | 'all' | 'one';
 }
 
+type RankedStat = { name: string; art?: string; ms: number; plays: number; artist?: string; sub?: string };
+
+export interface DesktopStatsSummary {
+  minutes: number;
+  plays: number;
+  memberSince: string | null;
+  topSong: RankedStat | null;
+  topArtist: RankedStat | null;
+  topAlbum: RankedStat | null;
+}
+
 interface DesktopApi {
+  stats?: {
+    summary(): Promise<DesktopStatsSummary | null>;
+    sample(value: unknown): void;
+    pair(): Promise<string[]>;
+    sync(): Promise<boolean>;
+    onUpdated(callback: () => void): () => void;
+  };
   platform: string;
   settings: {
     get(): Promise<DesktopSettings>;

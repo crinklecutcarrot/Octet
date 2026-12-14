@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent, type PointerEventHandler, type KeyboardEventHandler } from 'react';
 import { createPortal } from 'react-dom';
 
 export type MenuPlacement = 'above-start' | 'above-end' | 'below-start' | 'below-end';
@@ -14,6 +14,11 @@ interface MenuProps {
   matchWidth?: boolean;
   /** Width constraints for the popover panel. */
   panelClassName?: string;
+  point?: { x: number; y: number };
+  submenu?: boolean;
+  keepInWindow?: boolean;
+  onPointerEnter?: PointerEventHandler<HTMLDivElement>;
+  onPointerLeave?: PointerEventHandler<HTMLDivElement>;
   children: ReactNode;
 }
 
@@ -40,6 +45,11 @@ export function Menu({
   label,
   matchWidth,
   panelClassName = 'max-w-[300px] min-w-[185px]',
+  point,
+  submenu,
+  keepInWindow,
+  onPointerEnter,
+  onPointerLeave,
   children,
 }: MenuProps) {
   const panel = useRef<HTMLDivElement>(null);
@@ -53,6 +63,7 @@ export function Menu({
   const [position] = useState<React.CSSProperties>(() => {
     const rect = anchor.getBoundingClientRect();
     const pad = 8;
+    if (point || submenu || keepInWindow) return { left: pad, top: pad, maxWidth: window.innerWidth - pad * 2, maxHeight: window.innerHeight - pad * 2 };
     const width = matchWidth ? { minWidth: rect.width } : {};
     if (placement === 'above-start') {
       const bottom = Math.max(pad, window.innerHeight - rect.bottom);
@@ -78,7 +89,7 @@ export function Menu({
       const el = panel.current;
       const inner = content.current;
       const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (!el || reducedMotion) {
+      if (!el || reducedMotion || point || submenu || keepInWindow) {
         anchor.style.opacity = '';
         onClose();
         if (refocus) anchor.focus();
@@ -124,13 +135,38 @@ export function Menu({
         if (refocus) anchor.focus();
       }, 310);
     },
-    [anchor, onClose],
+    [anchor, onClose, point, submenu, keepInWindow],
   );
 
   useLayoutEffect(() => {
     const el = panel.current;
     const inner = content.current;
     if (!el) return;
+
+    if (point || submenu || keepInWindow) {
+      const align = () => {
+        const pad = 8;
+        const rect = anchor.getBoundingClientRect();
+        const maxX = window.innerWidth - el.offsetWidth - pad;
+        const maxY = window.innerHeight - el.offsetHeight - pad;
+        const x = point
+          ? (point.x <= maxX ? point.x : point.x - el.offsetWidth)
+          : submenu
+            ? (rect.right <= maxX ? rect.right : rect.left - el.offsetWidth)
+            : placement.endsWith('-end') ? rect.right - el.offsetWidth : rect.left;
+        const y = point
+          ? (point.y <= maxY ? point.y : point.y - el.offsetHeight)
+          : submenu
+            ? rect.top
+            : placement.startsWith('above') || rect.top > maxY ? rect.bottom - el.offsetHeight : rect.top;
+        el.style.left = `${Math.max(pad, Math.min(x, maxX))}px`;
+        el.style.top = `${Math.max(pad, Math.min(y, maxY))}px`;
+      };
+      align();
+      const observer = new ResizeObserver(align);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const prevAnchorTransition = anchor.style.transition;
@@ -221,11 +257,13 @@ export function Menu({
       anchor.style.opacity = '';
       anchor.style.transition = prevAnchorTransition;
     };
-  }, [anchor]);
+  }, [anchor, point, submenu, keepInWindow, placement]);
 
   useEffect(() => {
+    if (submenu) return;
     panel.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
+      if ((event.target as HTMLElement | null)?.closest?.('[data-menu-submenu]')) return;
       if (event.key === 'Escape') {
         event.stopPropagation();
         requestClose(true);
@@ -238,10 +276,10 @@ export function Menu({
       }
     };
     const onPointerDown = (event: PointerEvent) => {
-      if (!panel.current?.contains(event.target as Node)) requestClose();
+      if (!panel.current?.contains(event.target as Node) && !(event.target as HTMLElement | null)?.closest?.('[data-menu-submenu]')) requestClose();
     };
     const onScroll = (event: Event) => {
-      if (!panel.current?.contains(event.target as Node)) requestClose();
+      if (!panel.current?.contains(event.target as Node) && !(event.target as HTMLElement | null)?.closest?.('[data-menu-submenu]')) requestClose();
     };
     const onResize = () => requestClose();
     document.addEventListener('keydown', onKey, true);
@@ -254,21 +292,40 @@ export function Menu({
       document.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
     };
-  }, [requestClose]);
+  }, [requestClose, submenu]);
 
   return createPortal(
     <>
-      <div
+      {!submenu && <div
         className={`fixed inset-0 z-[calc(var(--z-contextual-menus)-1)] ${closing ? 'pointer-events-none' : ''}`}
         onPointerDown={() => requestClose()}
         aria-hidden="true"
-      />
+      />}
       <div
         ref={panel}
         className={`fixed z-(--z-contextual-menus) overflow-y-auto rounded-[16px] border-[0.5px] border-vibrant-divider bg-(--menuMaterialBackground) p-[6px] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.28),0_12px_40px_var(--glassMaterialShadowColor)] [backdrop-filter:saturate(2.2)_blur(32px)] [contain:layout_style] ${panelClassName} ${closing ? 'pointer-events-none' : ''}`}
-        style={position}
+        style={submenu ? { ...position, zIndex: "calc(var(--z-contextual-menus) + 1)" } : position}
         role="menu"
         aria-label={label}
+        data-menu-submenu={submenu || undefined}
+        tabIndex={submenu ? -1 : undefined}
+        onPointerEnter={onPointerEnter}
+        onPointerLeave={onPointerLeave}
+        onKeyDown={submenu ? (event) => {
+          if (event.key === 'Escape' || event.key === 'ArrowLeft') {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+            anchor.focus();
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const items = [...(panel.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
+            if (items.length === 0) return;
+            const index = items.indexOf(document.activeElement as HTMLElement);
+            const next = index < 0 ? 0 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+            items[next]?.focus();
+          }
+        } : undefined}
       >
         <div ref={content} style={{ transformOrigin: originFor(placement) }}>
           {children}
@@ -280,7 +337,11 @@ export function Menu({
 }
 
 interface MenuItemProps {
-  onSelect: () => void;
+  onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
+  onPointerEnter?: PointerEventHandler<HTMLButtonElement>;
+  onPointerLeave?: PointerEventHandler<HTMLButtonElement>;
+  onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
+  submenuOpen?: boolean;
   icon?: ReactNode;
   /** Optional subtitle below the label (Android's IosMenuRow description). */
   description?: string | null;
@@ -295,6 +356,10 @@ interface MenuItemProps {
 
 export function MenuItem({
   onSelect,
+  onPointerEnter,
+  onPointerLeave,
+  onKeyDown,
+  submenuOpen,
   icon,
   description,
   checked,
@@ -311,9 +376,14 @@ export function MenuItem({
       data-destructive={destructive || undefined}
       disabled={disabled}
       onClick={onSelect}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onKeyDown={onKeyDown}
+      aria-haspopup={submenuOpen === undefined ? undefined : 'menu'}
+      aria-expanded={submenuOpen}
     >
       {checked !== undefined && <span className="inline-grid w-3.5 flex-none place-items-center text-key">{checked && <Check size={14} strokeWidth={2.6} />}</span>}
-      {icon && <span className="inline-grid w-5 flex-none place-items-center text-secondary">{icon}</span>}
+      {icon && <span className={`inline-grid w-5 flex-none place-items-center ${destructive ? 'text-current' : 'text-secondary'}`}>{icon}</span>}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate">{children}</span>
         {description && <span className="truncate text-[11px] leading-[14px] text-secondary">{description}</span>}

@@ -14,6 +14,7 @@ import com.music.bitchord.data.model.creditSegments
 import com.music.bitchord.sharedui.resources.*
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.animation.shrinkVertically
@@ -1010,6 +1011,7 @@ internal fun CircleGlyph(
     active: Boolean = false,
     haptic: Haptic = Haptic.Tap,
     modifier: Modifier = Modifier,
+    countLabel: String? = null,
 ) {
     val haptics = rememberHaptics()
     val discAlpha by animateFloatAsState(
@@ -1019,7 +1021,7 @@ internal fun CircleGlyph(
     val chrome = LocalPlayerChrome.current
     Box(
         modifier = modifier
-            .size(34.dp)
+            .then(if (countLabel == null) Modifier.size(34.dp) else Modifier.height(34.dp))
             .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -1041,17 +1043,26 @@ internal fun CircleGlyph(
         )
         // Outside the blend: the rim is light catching the edge, not ink.
         Box(Modifier.matchParentSize().glassRim(CircleShape))
-        Crossfade(
-            targetState = icon,
-            animationSpec = tween(durationMillis = 180),
-            label = "playerMenuGlyph",
-        ) { glyph ->
-            Icon(
-                imageVector = glyph,
-                contentDescription = contentDescription,
-                tint = Color.White,
-                modifier = Modifier.size(19.dp),
-            )
+        Row(
+            modifier = if (countLabel == null) Modifier else Modifier.padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Crossfade(
+                targetState = icon,
+                animationSpec = tween(durationMillis = 180),
+                label = "playerMenuGlyph",
+            ) { glyph ->
+                Icon(
+                    imageVector = glyph,
+                    contentDescription = contentDescription,
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            if (countLabel != null) {
+                Spacer(Modifier.width(5.dp))
+                Text(countLabel, color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
         }
     }
 }
@@ -1130,8 +1141,11 @@ internal fun GlassDiscPair(
  */
 private val DiscPairShape = GenericShape { size, _ ->
     val d = size.height
-    addOval(Rect(0f, 0f, d, d))
-    if (size.width >= d * 1.5f) addOval(Rect(size.width - d, 0f, size.width, d))
+    val hasTwoButtons = size.width >= d * 1.5f
+    val gap = d * (8f / 34f)
+    val firstWidth = if (hasTwoButtons) size.width - d - gap else d
+    addRoundRect(RoundRect(Rect(0f, 0f, firstWidth, d), CornerRadius(d / 2)))
+    if (hasTwoButtons) addOval(Rect(size.width - d, 0f, size.width, d))
 }
 
 /**
@@ -2396,4 +2410,15 @@ private fun TrackAnalysisState.localizedLabel(): String = when (this) {
     TrackAnalysisState.ANALYSING -> stringResource(Res.string.analysis_in_progress)
     TrackAnalysisState.WAITING -> stringResource(Res.string.waiting)
     TrackAnalysisState.FAILED -> stringResource(Res.string.failed)
+}
+
+@Composable
+internal fun rememberSongLikeCount(song: Song): String? {
+    val count by androidx.compose.runtime.key(song.videoId, song.localUri) {
+        produceState<String?>(null) {
+            value = com.music.bitchord.data.SongInfoRepository.statistics(song)?.likes
+                ?.let { com.music.bitchord.data.compactCount(it) }
+        }
+    }
+    return count
 }

@@ -343,6 +343,7 @@ private fun ReorderRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        SongRowLikedIcon(song.videoId, song.localUri, palette.onBackgroundVariant)
         Icon(
             imageVector = Icons.Rounded.DragHandle,
             contentDescription = stringResource(R.string.drag_to_reorder),

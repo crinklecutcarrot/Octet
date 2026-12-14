@@ -1,5 +1,7 @@
 package com.music.bitchord.data
 
+import com.music.bitchord.data.innertube.InnertubeParser
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -58,6 +60,20 @@ class SongInfoParserTest {
                 "header":{"engagementPanelTitleHeaderRenderer":{"contextualInfo":{"runs":[{"text":"2.4M"}]}}}
             }}]}"""), "abcdefghijk")
         assertEquals("2.4M", info.comments)
+    }
+
+    @Test fun readsAlbumPlaysFromThirdFlexColumn() {
+        val response = Json.parseToJsonElement("""
+            {"musicResponsiveListItemRenderer":{
+              "playlistItemData":{"videoId":"abcdefghijk"},
+              "flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song title"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"19M plays"}]}}}
+              ]
+            }}
+        """.trimIndent())
+        assertEquals("19M plays", InnertubeParser.collectSongsDeep(response).single().playCountLabel)
     }
 
     @Test fun compactsRawCounts() {

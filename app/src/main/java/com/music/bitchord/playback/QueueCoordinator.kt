@@ -97,14 +97,23 @@ object QueueCoordinator {
         }
     }
 
+    /** Drop ordinary history while retaining entries explicitly kept by Play Next. */
+    internal fun trimExpiredHistory(player: Player, count: Int) {
+        player.removeRuns((0 until count).filter { !player.getMediaItemAt(it).keepInQueue })
+    }
+
     /**
      * Prunes played USER_QUEUE items once playback has transitioned into CONTEXT.
      *
-     * Invariant: Once an item leaves the USER_QUEUE block and enters CONTEXT, all preceding
-     * consumed USER_QUEUE entries are safely removed so that Media3's native REPEAT_MODE_ALL
-     * will only cycle through CONTEXT items.
+     * Invariant: Once an item leaves the USER_QUEUE block and enters CONTEXT, preceding
+     * one-shot USER_QUEUE entries are safely removed so that Media3's native REPEAT_MODE_ALL
+     * can cycle through the context and retained Play Next entries.
      */
-    fun consumePlayedUserQueue(player: Player, tierAt: (Int) -> QueueTier = player::queueTierAt) {
+    fun consumePlayedUserQueue(
+        player: Player,
+        tierAt: (Int) -> QueueTier = player::queueTierAt,
+        keepAt: (Int) -> Boolean = { player.getMediaItemAt(it).keepInQueue },
+    ) {
         val currentIndex = player.currentMediaItemIndex
         if (currentIndex <= 0) return
 
@@ -113,7 +122,7 @@ object QueueCoordinator {
 
         val playedIndices = mutableListOf<Int>()
         for (i in 0 until currentIndex) {
-            if (tierAt(i) == QueueTier.USER_QUEUE) {
+            if (tierAt(i) == QueueTier.USER_QUEUE && !keepAt(i)) {
                 playedIndices.add(i)
             }
         }

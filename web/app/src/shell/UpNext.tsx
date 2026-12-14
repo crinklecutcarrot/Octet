@@ -1,8 +1,10 @@
+import { MusicMenuHeader } from '@/components/music/MusicMenuHeader';
 ﻿import { party, useParty } from '@/party/listenTogether';
 import { Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { desktop } from '@/desktop';
+import { LikedMark } from '@/components/music/FavoriteButton';
 import { Artwork } from '@/components/music/Artwork';
 import { formatDuration } from '@/components/music/links';
 import { autoplaySectionStart, upcomingUserQueueIndices, type QueueEntry } from '@/playback/queue/timeline';
@@ -21,35 +23,45 @@ function Row({
   onDragStart,
   onDropAt,
   dragging,
+  played,
 }: {
   entry: QueueEntry;
   at: number;
   onDragStart: (at: number) => void;
   onDropAt: (at: number) => void;
   dragging: boolean;
+  played: boolean;
 }) {
   const { jumpTo, removeAt, playNext } = usePlayer.getState();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [point, setPoint] = useState<{ x: number; y: number }>();
   const [over, setOver] = useState(false);
   const close = useCallback(() => setAnchor(null), []);
   const { track } = entry;
 
   return (
     <li
-      className="group/row relative grid h-[55px] grid-cols-[40px_minmax(0,1fr)_40px] items-center gap-x-3 rounded-row px-2.5 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_55px] hover:bg-quinary data-dragging:opacity-40 data-over:before:absolute data-over:before:inset-x-2.5 data-over:before:-top-px data-over:before:border-t-2 data-over:before:border-t-key"
+      className="group/row relative grid h-[55px] grid-cols-[40px_minmax(0,1fr)_60px] items-center gap-x-3 rounded-row px-2.5 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_55px] hover:bg-quinary data-dragging:opacity-40 data-over:before:absolute data-over:before:inset-x-2.5 data-over:before:-top-px data-over:before:border-t-2 data-over:before:border-t-key"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setPoint({ x: event.clientX, y: event.clientY });
+        setAnchor(event.currentTarget);
+      }}
       data-over={over || undefined}
       data-dragging={dragging || undefined}
-      draggable
+      draggable={!played}
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = 'move';
         onDragStart(at);
       }}
       onDragOver={(e) => {
+        if (played) return;
         e.preventDefault();
         setOver(true);
       }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => {
+        if (played) return;
         e.preventDefault();
         setOver(false);
         onDropAt(at);
@@ -71,20 +83,26 @@ function Row({
         <span className="truncate type-body text-primary">{track.title}</span>
         <span className="truncate type-body text-secondary">{track.artists.map((a) => a.name).join(', ')}</span>
       </button>
-      <div className="relative grid items-center justify-items-end">
+      <div className="relative flex items-center justify-end gap-2">
+        <LikedMark videoId={track.videoId} />
         <span className="type-body tabular-nums text-secondary group-hover/row:invisible group-has-[[data-open]]/row:invisible">{formatDuration(track.durationSec)}</span>
         <button
           className="absolute inset-y-0 right-0 my-auto hidden size-7 place-items-center rounded-full text-key group-hover/row:grid data-open:grid"
           aria-label={`More options for ${track.title}`}
           aria-haspopup="menu"
           data-open={anchor !== null || undefined}
-          onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
+          onClick={(e) => {
+            setPoint(undefined);
+            setAnchor(anchor ? null : e.currentTarget);
+          }}
         >
           <MoreHorizontal size={16} />
         </button>
       </div>
       {anchor && (
-        <Menu anchor={anchor} onClose={close} label={track.title}>
+        <Menu anchor={anchor} point={point} onClose={close} label={track.title}>
+          <MusicMenuHeader title={track.title} kind="Song" artwork={track.thumbnail}
+            artists={track.artists.map((artist) => artist.name).join(', ')} />
           <MenuItem onSelect={() => (close(), jumpTo(at))}>Play Now</MenuItem>
           <MenuItem
             onSelect={() => {
@@ -128,7 +146,9 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   const tiers = queue.map((e) => e.tier);
   const autoplayAt = autoplaySectionStart(tiers, index);
   const canClear = upcomingUserQueueIndices(tiers, index).length > 0;
-  const upcoming = queue.map((entry, at) => ({ entry, at })).filter(({ at }) => at > index);
+  const entries = queue.map((entry, at) => ({ entry, at }));
+  const upcoming = entries.filter(({ at }) => at > index);
+  const retained = entries.filter(({ entry, at }) => at < index && entry.keepInQueue);
   const beforeAutoplay = upcoming.filter(({ at }) => at < autoplayAt);
   const afterAutoplay = upcoming.filter(({ at }) => at >= autoplayAt);
   const playingFrom = queue[index]?.source?.title;
@@ -140,6 +160,7 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
         entry={entry}
         at={at}
         dragging={dragFrom === at}
+        played={at < index}
         onDragStart={setDragFrom}
         onDropAt={(to) => {
           if (dragFrom !== null) move(dragFrom, to);
@@ -188,7 +209,7 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
         {automixWarning.dialog}
       </div>
 
-      {upcoming.length === 0 ? (
+      {upcoming.length === 0 && retained.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 pb-20 text-center type-callout text-secondary">
           <p className="type-callout-emphasized">Nothing in Up Next</p>
           <p>
@@ -205,8 +226,14 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
               <h4 className="mx-2.5 mt-[18px] mb-0.5 flex items-center gap-1.5 type-callout-emphasized">
                 <InfinityIcon size={14} strokeWidth={2.4} /> AutoPlay
               </h4>
-              <p className="mx-2.5 mb-2 type-callout text-secondary">Similar music, from YouTube MusicΓÇÖs radio.</p>
+              <p className="mx-2.5 mb-2 type-callout text-secondary">Similar music from YouTube Music radio.</p>
               <ol className={list}>{rows(afterAutoplay)}</ol>
+            </>
+          )}
+          {retained.length > 0 && (
+            <>
+              <h4 className="mx-2.5 mt-[18px] mb-0.5 type-callout-emphasized">Previously played</h4>
+              <ol className={list}>{rows(retained)}</ol>
             </>
           )}
         </div>

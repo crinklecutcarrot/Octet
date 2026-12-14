@@ -56,6 +56,9 @@ import androidx.compose.material.icons.rounded.Check
 import com.music.bitchord.data.model.LibraryState
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
@@ -68,11 +71,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
+import com.music.bitchord.data.YtMusicRepository
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,6 +94,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -97,11 +105,16 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -167,6 +180,9 @@ import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.NUMBERED_ROW_DIVIDER_INSET
 import com.music.bitchord.ui.components.RowMoreButton
+import com.music.bitchord.data.model.normalizedArtistName
+import com.music.bitchord.data.SongInfoRepository
+import com.music.bitchord.ui.components.SongRowLikedIcon
 import com.music.bitchord.ui.components.ROW_DIVIDER_INSET
 import com.music.bitchord.ui.components.SHELF_CARD_WIDTH
 import com.music.bitchord.ui.components.SongRow
@@ -306,7 +322,7 @@ fun DetailScreen(
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
     onSongSwipe: (Song) -> Unit,
-    onShuffle: (List<Song>) -> Unit,
+    onShuffle: ((List<Song>) -> Unit)?,
     /** The Play button: the songs from the top, in order. */
     onPlay: (List<Song>) -> Unit,
     onSectionItemClick: (ShelfItem) -> Unit,
@@ -315,6 +331,7 @@ fun DetailScreen(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
+    bottomBarsHeight: () -> Int = { 0 },
     activeShelf: HomeShelf? = null,
     onActiveShelfChange: (HomeShelf?) -> Unit = {},
     /**
@@ -372,6 +389,9 @@ fun DetailScreen(
     reorder: (@Composable (ArtworkPalette) -> Unit)? = null,
 ) {
     val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
+    val albumTracks = remember(page.type, rawSongs) {
+        if (page.type == BrowseType.ALBUM) rawSongs.filter { it.localUri == null && !it.isUnavailable } else emptyList()
+    }
     // A folder keeps its own sort — the one its top bar menu sets — rather
     // than the per-page one a release takes.
     val folderSort = folder?.sort
@@ -388,6 +408,7 @@ fun DetailScreen(
         rawSongs.withIndex().associate { (i, s) -> s.videoId to ((if (byTag) s.trackNumber else null) ?: (i + 1)) }
     }
     val isArtist = page.type == BrowseType.ARTIST
+    val isLibrarySongs = page.browseId == YtMusicRepository.LIBRARY_SONGS
     // Whether the top release card's album is already saved isn't on the shelf
     // item; it is read off the album once, as soon as the card is known.
     val topReleaseId = if (isArtist) page.sections.topRelease()?.browseId else null
@@ -466,6 +487,7 @@ fun DetailScreen(
     // list. When no filter is active, matches contains the full running order
     // and plays the complete release/playlist from the tapped position.
     val queue = remember(matches) { matches.map { it.value } }
+    val playableSongs = remember(songs) { songs.filterNot(Song::isUnavailable) }
     val suggested = remember(page.suggestedSongs, query) {
         page.suggestedSongs.matching(query).map { it.value }
     }
@@ -587,9 +609,12 @@ fun DetailScreen(
                     modifier = Modifier.fillMaxSize(),
                     // The artist photo runs edge-to-edge up under the glass bar;
                     // a release header clears the bar itself, see [ReleaseHeader].
-                    contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+                    contentPadding = PaddingValues(
+                        top = if (isLibrarySongs) contentPadding.calculateTopPadding() else 0.dp,
+                        bottom = contentPadding.calculateBottomPadding() + if (isLibrarySongs) RELEASE_SIDE_BUTTON + LIBRARY_ACTION_EDGE else 0.dp,
+                    ),
                 ) {
-            item(key = "header") {
+            if (!isLibrarySongs) item(key = "header") {
                 if (isArtist) {
                     ArtistHeader(page = page, palette = palette, artHeight = artHeight, appleArt = appleArt, signature = signature)
                 } else {
@@ -600,8 +625,11 @@ fun DetailScreen(
                         fullBleed = fullBleedSleeve,
                         canvas = visibleCanvas,
                         songs = songs,
-                        onPlay = { onPlay(songs) },
-                        onShuffle = { onShuffle(songs) },
+                        releaseTrack = albumTracks.firstOrNull {
+                            !it.isVideo && (it.albumId == null || it.albumId == page.browseId)
+                        },
+                        onPlay = { onPlay(playableSongs) },
+                        onShuffle = onShuffle?.let { shuffle -> { shuffle(playableSongs) } },
                         // A folder's credit says where its tracks live, not who made them.
                         onArtistClick = onArtistClick.takeIf { folder == null },
                         onToggleLibrary = onToggleLibrary,
@@ -630,7 +658,7 @@ fun DetailScreen(
                 item(key = "actions") {
                     ActionRow(
                         onPlay = { onPlay(songs) },
-                        onShuffle = { onShuffle(songs) },
+                        onShuffle = { onShuffle?.invoke(songs) },
                         subscription = page.subscription?.takeIf { onToggleSubscription != null },
                         onToggleSubscription = onToggleSubscription,
                         bottomSpace = 22.dp,
@@ -797,6 +825,7 @@ fun DetailScreen(
                             // The track's place on the release, not its place in
                             // what the filter — or a sort — left standing.
                             trackNumber = originalTrackNumbers[song.videoId].takeIf { numbered },
+                            playCountLabel = song.playCountLabel.takeIf { numbered },
                             subtitleColor = palette.onBackgroundVariant,
                             downloadedTint = downloadedTint,
                             isCurrent = isCurrent,
@@ -813,6 +842,14 @@ fun DetailScreen(
                                 color = palette.divider,
                             )
                         }
+                    }
+                }
+            }
+
+            if (!searching && albumTracks.isNotEmpty()) {
+                item(key = "album-credits") {
+                    key(page.browseId, albumTracks) {
+                        AlbumCredits(albumTracks, page.loadingTrackPages, palette, onArtistClick)
                     }
                 }
             }
@@ -883,6 +920,15 @@ fun DetailScreen(
             if (isArtist) aboutItem()
         }
 
+                if (isLibrarySongs && songs.isNotEmpty()) {
+                    LibrarySongsShuffleAction(
+                        onShuffle = onShuffle?.let { shuffle -> { shuffle(songs) } },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset { IntOffset(0, -bottomBarsHeight()) },
+                    )
+                }
+
                 if (folder != null && folderState != null && folderState.selecting) {
                     LocalFolderSelectionBar(
                         folder = folder,
@@ -930,14 +976,24 @@ private fun ReleaseHeader(
     fullBleed: Boolean,
     canvas: CanvasArtwork?,
     songs: List<Song>,
+    releaseTrack: Song?,
     onPlay: () -> Unit,
-    onShuffle: () -> Unit,
+    onShuffle: (() -> Unit)?,
     onArtistClick: ((String, String) -> Unit)?,
     onToggleLibrary: (() -> Unit)?,
     /** The Cached songs folder's: saves every track on it to Downloads. Null hides it. */
     onDownloadAll: (() -> Unit)? = null,
 ) {
-    val (credit, meta) = page.headerLines(songs.size, songs.playtime())
+    val librarySongs = page.browseId == YtMusicRepository.LIBRARY_SONGS
+    val listingComplete = page.continuation == null && !page.loadingTrackPages &&
+        (!librarySongs || page.totalTrackCount == songs.size) &&
+        (page.totalTrackCount == null || page.totalTrackCount == songs.size)
+    val trackCount = page.totalTrackCount ?: songs.size.takeIf { listingComplete && page.songs is UiState.Success }
+    val playtime = if (listingComplete) songs.playtime() else null
+    val releaseDate by produceState<String?>(null, page.browseId, releaseTrack?.videoId) {
+        value = releaseTrack?.let { SongInfoRepository.statistics(it)?.releaseDate }
+    }
+    val (credit, meta) = page.headerLines(trackCount, playtime, releaseDate)
     // Every row on a release carries the same credit — see [pageCredit] — so
     // the first one speaks for the whole page, the same source the rows'
     // own long-press "Open artist" already reads from.
@@ -1101,10 +1157,13 @@ private fun ReleaseHeader(
             )
         }
 
-        if (songs.isNotEmpty()) {
+        if (songs.any { !it.isUnavailable }) {
             // Only where YouTube said the release can be saved and the caller
             // is willing to take the write — see [onToggleLibrary].
             val library = page.library?.takeIf { onToggleLibrary != null }
+            val albumActionFill = if (page.type == BrowseType.ALBUM) {
+                Color.Black.copy(alpha = 0.10f).compositeOver(palette.background)
+            } else null
             Spacer(Modifier.height(18.dp))
             Row(
                 modifier = Modifier
@@ -1130,8 +1189,9 @@ private fun ReleaseHeader(
                     ActionPill(
                         icon = BitChordIcons.Shuffle,
                         label = stringResource(R.string.shuffle),
-                        onClick = onShuffle,
+                        onClick = { onShuffle?.invoke() },
                         filled = false,
+                        lightSecondaryFill = albumActionFill,
                         size = RELEASE_SIDE_BUTTON,
                         modifier = Modifier.weight(1f),
                     )
@@ -1143,16 +1203,18 @@ private fun ReleaseHeader(
                             contentDescription = stringResource(R.string.download_all),
                             onClick = it,
                             size = RELEASE_SIDE_BUTTON,
+                            lightFill = albumActionFill,
                         )
                     }
                     return@Row
                 }
-                CircleIconButton(
+                if (onShuffle != null) CircleIconButton(
                     icon = BitChordIcons.Shuffle,
                     contentDescription = stringResource(R.string.shuffle),
                     onClick = onShuffle,
                     haptic = Haptic.Resume,
                     size = RELEASE_SIDE_BUTTON,
+                    lightFill = albumActionFill,
                 )
                 ActionPill(
                     icon = BitChordIcons.Play,
@@ -1175,6 +1237,7 @@ private fun ReleaseHeader(
                         onClick = { onToggleLibrary?.invoke() },
                         haptic = if (library.saved) Haptic.ToggleOff else Haptic.ToggleOn,
                         size = RELEASE_SIDE_BUTTON,
+                        lightFill = albumActionFill,
                     )
                 } else {
                     // Shown but greyed out for a guest, rather than leaving a
@@ -1185,6 +1248,7 @@ private fun ReleaseHeader(
                         onClick = {},
                         size = RELEASE_SIDE_BUTTON,
                         enabled = false,
+                        lightFill = albumActionFill,
                     )
                 }
             }
@@ -1635,13 +1699,17 @@ private fun ActionRow(
             onClick = onShuffle,
             haptic = Haptic.Resume,
             size = ARTIST_SIDE_BUTTON,
+            useArtistGlass = true,
         )
 
+        val colors = MaterialTheme.colorScheme
+        val lightTheme = colors.background.luminance() > 0.5f
         PlayCircle(
             onClick = onPlay,
             size = ARTIST_PLAY_BUTTON,
             iconScale = ARTIST_PLAY_ICON_SCALE,
-            containerColor = playColor ?: Color.White,
+            containerColor = if (lightTheme) colors.primary else playColor ?: colors.primary,
+            iconColor = if (lightTheme) colors.onPrimary else null,
         )
 
         if (subscription != null) {
@@ -1653,6 +1721,7 @@ private fun ActionRow(
                 onClick = { onToggleSubscription?.invoke() },
                 haptic = if (subscription.subscribed) Haptic.ToggleOff else Haptic.ToggleOn,
                 size = ARTIST_SIDE_BUTTON,
+                useArtistGlass = true,
             )
         } else {
             CircleIconButton(
@@ -1660,6 +1729,7 @@ private fun ActionRow(
                 contentDescription = stringResource(R.string.subscribe),
                 onClick = {},
                 size = ARTIST_SIDE_BUTTON,
+                useArtistGlass = true,
                 enabled = false,
             )
         }
@@ -1668,39 +1738,39 @@ private fun ActionRow(
 }
 
 /**
- * A labelled pill in the release page's action row. [filled] is Play: white
- * with black content, so the primary action survives every palette, filling
- * whatever width the row leaves it. Otherwise it wears the light veil and glass
- * rim of the circles beside it — Shuffle, on a page with no Add to sit opposite.
+ * A labelled pill in the release page's action row. [filled] uses the theme's
+ * primary colors and fills whatever width the row leaves it.
+ * Secondary pills share the same surface as the circular controls beside Play.
  */
 @Composable
-private fun ActionPill(
+internal fun ActionPill(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
     filled: Boolean,
     modifier: Modifier = Modifier,
     size: Dp = 50.dp,
+    enabled: Boolean = true,
+    lightSecondaryFill: Color? = null,
 ) {
     // Resume rather than a flat tap: both start a queue, and the rising pair
     // says so.
     val haptics = rememberHaptics()
-    val content = if (filled) Color.Black else MaterialTheme.colorScheme.onSurface
+    val colors = MaterialTheme.colorScheme
+    val baseContent = if (filled) colors.onPrimary else colors.onSurface
+    val content = if (enabled) baseContent else baseContent.copy(alpha = 0.38f)
     Row(
         modifier = modifier
             .height(size)
             .clip(CircleShape)
             .then(
                 if (filled) {
-                    Modifier.background(Color.White)
+                    Modifier.background(colors.primary)
                 } else {
-                    Modifier
-                        .background(Color.White.copy(alpha = LIGHT_FILL_ALPHA), CircleShape)
-                        .liquidGlassRim(CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = TOP_RELEASE_EDGE_ALPHA), CircleShape)
+                    Modifier.secondaryActionSurface(lightFill = lightSecondaryFill)
                 },
             )
-            .clickable {
+            .clickable(enabled = enabled) {
                 haptics.play(Haptic.Resume)
                 onClick()
             }
@@ -1725,8 +1795,8 @@ private fun ActionPill(
 }
 
 /**
- * The artist page's Play: a filled circle with the triangle punched out of it,
- * so the page shows through, as Apple's does.
+ * The artist page's Play circle. With no explicit icon color, the triangle
+ * is cut out so the page shows through.
  */
 @Composable
 private fun PlayCircle(
@@ -1734,9 +1804,12 @@ private fun PlayCircle(
     size: Dp,
     iconScale: Float,
     containerColor: Color,
+    iconColor: Color?,
 ) {
     val haptics = rememberHaptics()
     val description = stringResource(R.string.play)
+    val triangleBlend = if (iconColor == null) BlendMode.Clear else BlendMode.SrcOver
+    val triangleColor = iconColor ?: Color.Black
     Box(
         modifier = Modifier
             .size(size)
@@ -1747,7 +1820,10 @@ private fun PlayCircle(
             }
             // Offscreen so the clear below cuts the circle drawn under it,
             // not whatever the page has behind.
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .then(
+                if (iconColor == null) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                else Modifier,
+            )
             .drawWithContent {
                 drawCircle(containerColor)
                 val box = this.size.minDimension * iconScale
@@ -1759,17 +1835,17 @@ private fun PlayCircle(
                     lineTo(origin.x + 6.8f * unit, origin.y + 19.2f * unit)
                     close()
                 }
-                drawPath(triangle, Color.Black, blendMode = BlendMode.Clear)
+                drawPath(triangle, triangleColor, blendMode = triangleBlend)
                 // The same round-joined pen the icon is drawn with.
                 drawPath(
                     triangle,
-                    Color.Black,
+                    triangleColor,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(
                         width = 2f * unit,
                         cap = androidx.compose.ui.graphics.StrokeCap.Round,
                         join = androidx.compose.ui.graphics.StrokeJoin.Round,
                     ),
-                    blendMode = BlendMode.Clear,
+                    blendMode = triangleBlend,
                 )
             }
             .semantics { contentDescription = description },
@@ -1778,8 +1854,7 @@ private fun PlayCircle(
 
 /**
  * Small circular icon-only button — Shuffle and its partner either side of
- * Play, on both the release and the artist page. A light veil with a hairline
- * edge, Apple's look for these, rather than the dark glass.
+ * Play, on both the release and the artist page.
  */
 @Composable
 private fun CircleIconButton(
@@ -1794,6 +1869,8 @@ private fun CircleIconButton(
      * Dimmed rather than dropped, so the row keeps its shape.
      */
     enabled: Boolean = true,
+    lightFill: Color? = null,
+    useArtistGlass: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     Box(
@@ -1801,11 +1878,7 @@ private fun CircleIconButton(
             .size(size)
             .alpha(if (enabled) 1f else DISABLED_ACTION_ALPHA)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = LIGHT_FILL_ALPHA), CircleShape)
-            // The glass rim the floating bars wear, with Liquid Glass on. Rim
-            // only: over the page's flat tint a blurred fill would look the same.
-            .liquidGlassRim(CircleShape)
-            .border(1.dp, Color.White.copy(alpha = TOP_RELEASE_EDGE_ALPHA), CircleShape)
+            .secondaryActionSurface(lightFill = lightFill, useArtistGlass = useArtistGlass)
             .clickable(enabled = enabled) {
                 haptics.play(haptic)
                 onClick()
@@ -1818,6 +1891,46 @@ private fun CircleIconButton(
             tint = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(size * 0.44f),
         )
+    }
+}
+
+private val LIBRARY_ACTION_EDGE = 16.dp
+
+@Composable
+private fun LibrarySongsShuffleAction(
+    onShuffle: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    ActionPill(
+        icon = BitChordIcons.Shuffle,
+        label = stringResource(R.string.shuffle_all),
+        onClick = { onShuffle?.invoke() },
+        filled = true,
+        enabled = onShuffle != null,
+        size = RELEASE_SIDE_BUTTON,
+        modifier = modifier.padding(end = LIBRARY_ACTION_EDGE, bottom = LIBRARY_ACTION_EDGE),
+    )
+}
+
+internal fun librarySongsToolbarTitle(page: DetailPage): String {
+    val count = page.totalTrackCount ?: return page.title
+    return "${page.title} · ${java.text.NumberFormat.getIntegerInstance().format(count)}"
+}
+
+@Composable
+private fun Modifier.secondaryActionSurface(
+    glassRim: Boolean = true,
+    lightFill: Color? = null,
+    useArtistGlass: Boolean = false,
+): Modifier {
+    val colors = MaterialTheme.colorScheme
+    return if (!useArtistGlass && colors.background.luminance() > 0.5f) {
+        background(lightFill ?: colors.outline, CircleShape)
+    } else {
+        val fillAlpha = if (useArtistGlass) ARTIST_ACTION_FILL_ALPHA else LIGHT_FILL_ALPHA
+        background(Color.White.copy(alpha = fillAlpha), CircleShape)
+            .then(if (glassRim) Modifier.liquidGlassRim(CircleShape) else Modifier)
+            .border(1.dp, Color.White.copy(alpha = TOP_RELEASE_EDGE_ALPHA), CircleShape)
     }
 }
 
@@ -2022,6 +2135,129 @@ private fun AboutSection(
     }
 }
 
+private enum class AlbumCreditRole(val label: Int, val icon: ImageVector) {
+    PERFORMED(R.string.album_credit_performed, Icons.Rounded.Group),
+    WRITTEN(R.string.album_credit_written, Icons.Rounded.Edit),
+    PRODUCED(R.string.album_credit_produced, Icons.Rounded.Tune);
+
+    companion object {
+        fun matching(role: String): List<AlbumCreditRole> {
+            val text = role.lowercase(Locale.ROOT)
+            return buildList {
+                if (text == "artist" || "perform" in text) add(PERFORMED)
+                if ("writ" in text || "compos" in text || "lyric" in text) add(WRITTEN)
+                if ("produc" in text) add(PRODUCED)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumCredits(
+    tracks: List<Song>,
+    loadingTracks: Boolean,
+    palette: ArtworkPalette,
+    onArtistClick: (String, String) -> Unit,
+) {
+    val knownArtists = remember(tracks) {
+        tracks.flatMap { song ->
+            song.artists.ifEmpty {
+                listOf(com.music.bitchord.data.model.ArtistRef(song.artist, song.artistId))
+            }
+        }.mapNotNull { artist ->
+            artist.browseId?.let { normalizedArtistName(artist.name) to it }
+        }.groupBy({ it.first }, { it.second })
+    }
+    val linkStyles = remember { TextLinkStyles(style = SpanStyle(textDecoration = TextDecoration.Underline)) }
+    val credits by produceState<Map<AlbumCreditRole, Map<String, String>>?>(null, loadingTracks) {
+        if (loadingTracks) return@produceState
+        val names = AlbumCreditRole.entries.associateWith { linkedMapOf<String, String>() }
+        for (track in tracks.distinctBy(Song::videoId)) {
+            for (credit in SongInfoRepository.trackCredits(track)) {
+                for (role in AlbumCreditRole.matching(credit.role)) {
+                    for (name in credit.names) {
+                        val trimmed = name.trim()
+                        if (trimmed.isNotEmpty()) names.getValue(role).putIfAbsent(normalizedArtistName(trimmed), trimmed)
+                    }
+                }
+            }
+        }
+        value = names.filterValues { it.isNotEmpty() }
+    }
+
+    val performers = credits?.get(AlbumCreditRole.PERFORMED).orEmpty()
+    val artistPages by produceState(emptyMap<String, String>(), performers, knownArtists) {
+        for ((key, name) in performers) {
+            val known = knownArtists[key]?.distinct()
+            val id = if (known == null) SongInfoRepository.performerPageId(name) else known.singleOrNull()
+            if (id != null) value = value + (key to id)
+        }
+    }
+
+    Spacer(Modifier.height(40.dp))
+    SectionHeading(stringResource(R.string.album_song_credits), palette)
+    val rows = credits
+    when {
+        rows == null -> LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            color = palette.accent,
+            trackColor = palette.divider,
+        )
+        rows.isEmpty() -> Text(
+            text = stringResource(R.string.album_song_credits_unavailable),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            color = palette.onBackground,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal),
+        )
+        else -> rows.entries.forEachIndexed { index, (role, people) ->
+            if (index > 0) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = NUMBERED_ROW_DIVIDER_INSET),
+                    thickness = 0.5.dp,
+                    color = palette.divider,
+                )
+            }
+            val label = stringResource(role.label)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(role.icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = palette.onBackground)
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(label) }
+                        append(' ')
+                        people.entries.forEachIndexed { position, (nameKey, name) ->
+                            if (position > 0) append(", ")
+                            val artistId = artistPages[nameKey]
+                            val link = when {
+                                role == AlbumCreditRole.PERFORMED && artistId != null ->
+                                    LinkAnnotation.Clickable("album-artist-$artistId", linkStyles) {
+                                        onArtistClick(artistId, name)
+                                    }
+                                role == AlbumCreditRole.PRODUCED -> {
+                                    val url = android.net.Uri.Builder()
+                                        .scheme("https")
+                                        .authority("www.google.com")
+                                        .path("search")
+                                        .appendQueryParameter("q", "$name Genius")
+                                        .build()
+                                    LinkAnnotation.Url(url.toString(), linkStyles)
+                                }
+                                else -> null
+                            }
+                            if (link == null) append(name) else withLink(link) { append(name) }
+                        }
+                    },
+                    color = palette.onBackground,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun SectionHeading(
     title: String,
@@ -2111,6 +2347,7 @@ private fun CompactSongRow(
         if (downloadedTint != null) {
             DownloadedBadge(song.videoId, downloadedTint)
         }
+        SongRowLikedIcon(song.videoId, song.localUri, palette.onBackgroundVariant)
         RowMoreButton(onClick = onLongPress, tint = palette.onBackgroundVariant)
     }
 }
@@ -2176,6 +2413,7 @@ private fun SuggestedSongRow(
         if (downloadedTint != null) {
             DownloadedBadge(song.videoId, downloadedTint)
         }
+        SongRowLikedIcon(song.videoId, song.localUri, palette.onBackgroundVariant)
         Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
@@ -2322,8 +2560,7 @@ private fun TopReleaseCard(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = LIGHT_FILL_ALPHA), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = TOP_RELEASE_EDGE_ALPHA), CircleShape)
+                    .secondaryActionSurface(glassRim = false, useArtistGlass = true)
                     .clickable {
                         haptics.play(if (saved) Haptic.ToggleOff else Haptic.ToggleOn)
                         onToggleSaved()
@@ -2355,6 +2592,7 @@ private val TOP_RELEASE_TITLE_LINE_HEIGHT = 22.sp
 
 /** The white veil under Apple-style containers and their buttons. */
 private const val LIGHT_FILL_ALPHA = 0.07f
+private const val ARTIST_ACTION_FILL_ALPHA = 0.18f
 /** A side button this user can't use — a guest's Add or Subscribe. */
 private const val DISABLED_ACTION_ALPHA = 0.38f
 
@@ -2464,7 +2702,11 @@ private fun ArtistShelfGridPage(
  * and a home card frequently knows neither.
  */
 @Composable
-private fun DetailPage.headerLines(trackCount: Int, playtime: String? = null): Pair<String, String> {
+private fun DetailPage.headerLines(
+    trackCount: Int?,
+    playtime: String? = null,
+    releaseDate: String? = null,
+): Pair<String, String> {
     val parts = subtitle.split("•", "·").map { it.trim() }.filter { it.isNotEmpty() }
     val year = parts.lastOrNull { it.length == 4 && it.all(Char::isDigit) }
     val kind = parts.firstOrNull { it.lowercase(Locale.ROOT) in KIND_WORDS }
@@ -2481,8 +2723,12 @@ private fun DetailPage.headerLines(trackCount: Int, playtime: String? = null): P
     }
     val meta = listOfNotNull(
         (kind ?: localKind ?: type.localizedLabel())?.capitalizeWords(),
-        year,
-        trackCount.takeIf { it > 0 }?.let {
+        remember(releaseDate, year) {
+            releaseDate?.takeIf { year == null || it.startsWith("$year-") }?.let {
+                java.time.LocalDate.parse(it).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, uuuu", Locale.US))
+            } ?: year
+        },
+        trackCount?.let {
             pluralStringResource(R.plurals.track_count_plural, it, it).capitalizeWords()
         },
         playtime,

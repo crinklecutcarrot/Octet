@@ -172,6 +172,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.collect
@@ -803,6 +804,7 @@ class PlaybackService : MediaLibraryService() {
     private var boundedContextRequest: BoundedContextRequests.Request? = null
     private var boundedCanonicalJob: Job? = null
     private var boundedContinuationJob: Job? = null
+    private var restoreLibraryOrderJob: Job? = null
     private var boundedTopUpJob: Job? = null
     /** Coalesced bounded edits waiting for CrossfadeController settlement. */
     private var boundedEditState = BoundedQueueEditState()
@@ -3436,6 +3438,10 @@ class PlaybackService : MediaLibraryService() {
         crossfade?.cancelAutoMixVisual()
         val window = boundedContextWindow
         if (window != null && !ListenTogether.state.value.inParty) {
+            if (boundedContextSource?.id == YtMusicRepository.LIBRARY_SONGS_SHUFFLE) {
+                restoreLibraryOrder()
+                return
+            }
             val target = !(boundedEditState.desiredShuffle ?: window.isShuffleEnabled)
             boundedEditState = BoundedQueueEdits.requestShuffle(
                 boundedEditState,
@@ -3450,6 +3456,79 @@ class PlaybackService : MediaLibraryService() {
         if (ListenTogether.state.value.inParty) QueueShuffle.clearCanonicalContext()
         player?.let(QueueShuffle::toggle)
         refreshCustomLayouts()
+    }
+
+    private fun restoreLibraryOrder() {
+        if (restoreLibraryOrderJob?.isActive == true) return
+        val source = boundedContextSource ?: return
+        val contextToken = boundedContextToken ?: return
+        val requestedSong = player?.currentMediaItem?.toSong() ?: return
+        Toast.makeText(applicationContext, R.string.restoring_library_order, Toast.LENGTH_SHORT).show()
+        restoreLibraryOrderJob = scope.launch {
+            val ordered = findLibraryOrder(requestedSong, contextToken)
+            if (boundedContextToken != contextToken) return@launch
+            while (crossfade?.isTransitioning() == true && boundedContextToken == contextToken) delay(100)
+            val activePlayer = player ?: return@launch
+            val current = activePlayer.currentMediaItem?.toSong() ?: return@launch
+            if (boundedContextToken != contextToken || ListenTogether.state.value.inParty) return@launch
+            val index = ordered?.songs?.indexOfFirst { it.videoId == current.videoId }
+                ?.takeIf { it >= 0 }
+                ?: ordered?.songs?.indexOfFirst { it.videoId in libraryVersionsOf(current) }
+                ?: -1
+            if (ordered == null || index < 0 || CastController.state.value.casting || castPlayback.active) {
+                Toast.makeText(applicationContext, R.string.library_order_unavailable, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            val songs = ordered.songs.toMutableList().apply { set(index, current) }
+            val position = activePlayer.currentPosition
+            val playWhenReady = activePlayer.playWhenReady
+            // Preparing any other context cancels an outstanding lookup.
+            restoreLibraryOrderJob = null
+            QueueShuffle.disableForNextQueue()
+            val plan = prepareBoundedContext(
+                BoundedContextRequests.Request(
+                    songs = songs,
+                    startIndex = index,
+                    source = source.copy(id = YtMusicRepository.LIBRARY_SONGS),
+                    continuationToken = ordered.continuation,
+                    shuffle = false,
+                ),
+            ) ?: return@launch
+            activePlayer.setMediaItems(plan.mediaItems, plan.startIndex, position)
+            activePlayer.prepare()
+            activePlayer.playWhenReady = playWhenReady
+            saveBoundedContextSnapshot(activePlayer)
+        }
+    }
+
+    private fun libraryVersionsOf(song: Song): Set<String> = setOfNotNull(
+        song.videoId,
+        YtMusicRepository.cachedAudioVersion(song.videoId)?.videoId,
+        YtMusicRepository.cachedVideoVersion(song.videoId)?.videoId,
+    )
+
+    private suspend fun findLibraryOrder(
+        song: Song,
+        contextToken: String,
+    ): YtMusicRepository.SongPage? {
+        val ordered = LinkedHashMap<String, Song>()
+        val tokens = HashSet<String>()
+        var batch = YtMusicRepository.librarySongsPage().getOrNull() ?: return null
+        if (batch.songs.none { it.videoId == song.videoId }) {
+            withTimeoutOrNull(3_000) { YtMusicRepository.libraryOrderCounterpart(song) }
+        }
+        val versions = libraryVersionsOf(song)
+        while (currentCoroutineContext().isActive && boundedContextToken == contextToken) {
+            batch.songs.forEach { ordered.putIfAbsent(it.videoId, it) }
+            val activeSong = player?.currentMediaItem?.toSong() ?: return null
+            val activeVersions = if (activeSong.videoId == song.videoId) versions else libraryVersionsOf(activeSong)
+            if (activeVersions.any(ordered::containsKey)) return batch.copy(songs = ordered.values.toList())
+            val token = batch.continuation ?: return null
+            if (batch.songs.isEmpty() || !tokens.add(token)) return null
+            batch = YtMusicRepository.moreSongs(token).getOrNull() ?: return null
+        }
+        return null
     }
 
     /**
@@ -3538,6 +3617,8 @@ class PlaybackService : MediaLibraryService() {
         BoundedContextPersistence.clearImmediately()
         boundedEditState = BoundedQueueEdits.invalidateContext(boundedEditState)
 
+        restoreLibraryOrderJob?.cancel()
+        restoreLibraryOrderJob = null
         val source = request.source
         val requestedSongs = request.songs
             .filterNot { it.isUnresolvedSpotify }
@@ -3562,7 +3643,12 @@ class PlaybackService : MediaLibraryService() {
         )
         val selectedIndex = registered.songs.indexOfFirst { it.contextEntryKey() == selectedKey }
             .takeIf { it >= 0 } ?: 0
-        val shuffle = request.shuffle
+        val shuffledByServer = source.id == YtMusicRepository.LIBRARY_SONGS_SHUFFLE
+        val shuffle = request.shuffle && !shuffledByServer
+        if (shuffledByServer) {
+            QueueShuffle.setEnabled(true)
+            AppSettings.setShuffleEnabled(true)
+        }
         // A fresh seed per start: the default one is fixed, which gave the
         // same album the same "shuffled" order every time it was played.
         val window = QueueWindow(registered.songs.size, shuffleSeed = Random.nextLong())
@@ -3625,6 +3711,8 @@ class PlaybackService : MediaLibraryService() {
 
     /** Clears local bounded state before a non-context queue replaces the player. */
     private fun clearBoundedContext() {
+        restoreLibraryOrderJob?.cancel()
+        restoreLibraryOrderJob = null
         boundedEditState = BoundedQueueEdits.invalidateContext(boundedEditState)
         boundedContextRequest?.handoffToken?.let(BoundedContextRequests::discard)
         boundedCanonicalJob?.cancel()
@@ -3650,13 +3738,30 @@ class PlaybackService : MediaLibraryService() {
 
     /** Follows the continuation independently of the detail-page lifecycle. */
     private fun startBoundedContinuationLoading(contextToken: String) {
+        val libraryShuffle = boundedContextSource?.id == YtMusicRepository.LIBRARY_SONGS_SHUFFLE
+        if (libraryShuffle) {
+            if (boundedContinuationJob?.isActive == true) return
+            val snapshot = boundedContextRegistry.snapshot() ?: return
+            val currentIndex = boundedContextWindow?.currentCanonicalIndex ?: return
+            // Keep a window ahead without fetching the rest of the library up front.
+            if (snapshot.continuationState != ContinuationState.AVAILABLE ||
+                snapshot.songs.size - currentIndex > WINDOW_AHEAD
+            ) return
+        }
         boundedContinuationJob?.cancel()
         boundedContinuationJob = scope.launch {
             var failures = 0
             while (isActive && boundedContextToken == contextToken) {
                 val request = boundedContextRegistry.claimContinuation(contextToken) ?: return@launch
                 val page = withContext(Dispatchers.IO) {
-                    YtMusicRepository.moreSongs(request.continuationToken).getOrNull()
+                    if (libraryShuffle) {
+                        YtMusicRepository.moreLibraryShuffleSongs(
+                            request.continuationToken,
+                            preferAudio = MusicOnlyPlayback.isActive(),
+                        ).getOrNull()
+                    } else {
+                        YtMusicRepository.moreSongs(request.continuationToken).getOrNull()
+                    }
                 }
                 if (page == null) {
                     // fail() leaves the token claimable. A single dropped
@@ -3685,7 +3790,7 @@ class PlaybackService : MediaLibraryService() {
                     request,
                     ContinuationPage(songs = songs, continuationToken = page.continuation),
                 )
-                if (result.status != ContinuationResultStatus.COMPLETED) return@launch
+                if (libraryShuffle || result.status != ContinuationResultStatus.COMPLETED) return@launch
             }
         }
     }
@@ -3714,6 +3819,9 @@ class PlaybackService : MediaLibraryService() {
         val currentIndex = boundedContextAnchor(exoPlayer) ?: window.currentCanonicalIndex ?: return
         if (window.currentCanonicalIndex != currentIndex) {
             window.jumpTo(currentIndex)
+        }
+        if (boundedContextSource?.id == YtMusicRepository.LIBRARY_SONGS_SHUFFLE) {
+            startBoundedContinuationLoading(snapshot.contextToken)
         }
         val now = exoPlayer.currentMediaItemIndex
         val afterCurrent = if (now in 0 until exoPlayer.mediaItemCount) {
@@ -4259,7 +4367,7 @@ class PlaybackService : MediaLibraryService() {
             alreadyAudible = true,
         )
         // A blended advance never reaches the listener-driven prune above: do
-        // it here so consumed USER_QUEUE rows cannot be replayed by repeat-all.
+        // it here so consumed one-shot rows cannot be replayed by repeat-all.
         QueueCoordinator.consumePlayedUserQueue(incoming)
 
         // A crossfade starts the incoming item on the player that was idle, so
@@ -4430,7 +4538,7 @@ class PlaybackService : MediaLibraryService() {
                 // state. The player timeline only retains the recent history;
                 // rotating expired rows would reintroduce them ahead of the
                 // logical cursor and make a cycle look unconsumed.
-                exoPlayer.removeMediaItems(0, expiredHistory)
+                QueueCoordinator.trimExpiredHistory(exoPlayer, expiredHistory)
             } else if (exoPlayer.repeatMode == Player.REPEAT_MODE_ALL) {
                 // Repeat-all still means the whole queue. Rotate history that
                 // has fallen out of the visible 25-song window to the end
@@ -4438,7 +4546,7 @@ class PlaybackService : MediaLibraryService() {
                 // same order and the loop can continue indefinitely.
                 exoPlayer.rotateExpiredHistory(expiredHistory)
             } else {
-                exoPlayer.removeMediaItems(0, expiredHistory)
+                QueueCoordinator.trimExpiredHistory(exoPlayer, expiredHistory)
             }
         }
         scheduleBoundedContextTopUp()

@@ -45,6 +45,24 @@ class VersionPairTest {
     )
 
     @Test
+    fun watchQueuePrefersPairedAudioOnlyWhenRequested() {
+        val videoWithoutViews = panel("omv1", "Song (Official Video)", "MUSIC_VIDEO_TYPE_OMV", "Artist • Album")
+        val queue = wrapper(videoWithoutViews, audio)
+
+        val original = InnertubeParser.parseWatchQueue(queue).first()
+        assertEquals("omv1", original.videoId)
+        assertTrue(original.isVideo)
+
+        val preferred = InnertubeParser.parseWatchQueue(queue, preferAudio = true).single()
+        assertEquals("atv1", preferred.videoId)
+        assertFalse(preferred.isVideo)
+
+        // An unpaired video still needs to be flagged for the playback lookup.
+        val unpaired = Json.parseToJsonElement("""{ "contents": [ $videoWithoutViews ] }""")
+        assertTrue(InnertubeParser.parseWatchQueue(unpaired, preferAudio = true).single().isVideo)
+    }
+
+    @Test
     fun videoAsPrimary_givesTheSongAndItsMap() {
         val pair = InnertubeParser.parseVersionPair(wrapper(video, audio), "omv1", wantAudio = true)!!
 

@@ -138,6 +138,7 @@ object LastPlayed {
         val auto: Boolean = false,
         val tier: String? = null,
         val entryId: String? = null,
+        val keepInQueue: Boolean = false,
         val local: String? = null,
         val path: String? = null,
         val duration: String? = null,
@@ -167,6 +168,7 @@ object LastPlayed {
                 isVideo = video,
                 queueTier = resolvedTier,
                 queueEntryId = entryId,
+                keepInQueue = keepInQueue,
                 radioName = radio,
                 playbackSource = source,
                 playbackSourceType = sourceType?.let {
@@ -187,6 +189,7 @@ object LastPlayed {
                 auto = song.fromAutoplay,
                 tier = song.queueTier.name,
                 entryId = song.queueEntryId,
+                keepInQueue = song.keepInQueue,
                 local = song.localUri,
                 path = song.localPath,
                 duration = song.durationText,

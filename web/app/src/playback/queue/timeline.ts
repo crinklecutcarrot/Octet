@@ -32,6 +32,8 @@ export interface QueueEntry {
   /** Original videoIds before Prefer Music Only / Convert to Audio/Video swapped the track. */
   aliasVideoIds?: string[];
   tier: QueueTier;
+  /** Keep this Play Next entry in the active queue after it plays. */
+  keepInQueue?: boolean;
   source: QueueSource | null;
 }
 
@@ -191,13 +193,15 @@ export function upcomingUserQueueIndices(tiers: readonly QueueTier[], currentInd
 }
 
 /**
- * Played hand-queued rows, to prune once playback is back in the context, so
- * repeat-all cycles only the context. Empty while a hand-queued track (or
+ * Played one-shot rows, to prune once playback is back in the context.
+ * Retained Play Next rows stay available for replay. Empty while a hand-queued track (or
  * AutoPlay) is playing.
  */
-export function playedUserQueueIndices(tiers: readonly QueueTier[], currentIndex: number): number[] {
+export function playedUserQueueIndices(
+  tiers: readonly QueueTier[], currentIndex: number, keepAt: (index: number) => boolean = () => false,
+): number[] {
   if (currentIndex <= 0 || currentIndex >= tiers.length || tiers[currentIndex] !== 'context') return [];
-  return range(0, currentIndex).filter((i) => tiers[i] === 'user');
+  return range(0, currentIndex).filter((i) => tiers[i] === 'user' && !keepAt(i));
 }
 
 export function shuffled<T>(items: readonly T[], random: () => number = Math.random): T[] {

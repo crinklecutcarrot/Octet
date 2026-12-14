@@ -144,6 +144,7 @@ fun Song.asMusicOnlyOf(video: Song): Song = copy(
     isVideoOrigin = false,
     queueTier = video.queueTier,
     queueEntryId = video.queueEntryId,
+    keepInQueue = video.keepInQueue,
     radioName = video.radioName,
     playbackSource = video.playbackSource,
     playbackSourceType = video.playbackSourceType,

@@ -23,7 +23,10 @@ import java.time.YearMonth
  * files/listening-peers/<deviceId>/2026-11.json — that device's month, as it uploaded it
  * ```
  */
-object PeerListening {
+val PeerListening = ListeningPeers("listening-peers")
+val DesktopListening = ListeningPeers("listening-desktop")
+
+class ListeningPeers(private val directory: String) {
 
     /** What is held for one other device. */
     @Serializable
@@ -36,9 +39,10 @@ object PeerListening {
         val months: Map<String, String> = emptyMap(),
     )
 
-    private const val DIRECTORY = "listening-peers"
-    private const val INDEX = "index.json"
-    private const val TAG = "BitChordPeers"
+    private companion object {
+        const val INDEX = "index.json"
+        const val TAG = "BitChordPeers"
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -49,7 +53,7 @@ object PeerListening {
     private val lock = Any()
 
     fun init(context: Context) {
-        root = File(context.filesDir, DIRECTORY)
+        root = File(context.filesDir, directory)
     }
 
     private val ready: Boolean get() = this::root.isInitialized
@@ -89,10 +93,7 @@ object PeerListening {
             val file = File(dir, "$month.json")
             val temporary = File(dir, "$month.json.tmp")
             temporary.writeBytes(bytes)
-            if (!temporary.renameTo(file)) {
-                file.delete()
-                temporary.renameTo(file)
-            }
+            check(temporary.renameTo(file)) { "Could not replace listening month $month" }
             val index = readIndex(dir) ?: Peer(deviceId)
             writeIndex(dir, index.copy(name = name, updatedAt = updatedAt, months = index.months + (month to md5)))
         }
